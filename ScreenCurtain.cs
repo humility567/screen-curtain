@@ -789,8 +789,8 @@ namespace ScreenCurtainTool
     /// <summary>一次提醒的生命周期：淡入 → 停留 → 淡出，可同时覆盖多块屏</summary>
     internal class ReminderSession
     {
-        private const int FadeInMs = 280;
-        private const int FadeOutMs = 720;
+        private const int FadeInMs = 400;
+        private const int FadeOutMs = 3200;
         private readonly int opacityPercent;   // 不透明度百分比，来自整点提醒的独立浓度设置
 
         private readonly List<ReminderForm> forms = new List<ReminderForm>();
@@ -864,7 +864,9 @@ namespace ScreenCurtainTool
             {
                 double t = elapsed / FadeOutMs;
                 if (t >= 1.0) { Close(); return; }
-                Apply((int)Math.Round(opacityPercent * (1.0 - t)));
+                // smoothstep：开头和结尾都放慢，像幕布缓缓落下去，而不是到点一下没
+                double eased = t * t * (3.0 - 2.0 * t);
+                Apply((int)Math.Round(opacityPercent * (1.0 - eased)));
             }
         }
 
