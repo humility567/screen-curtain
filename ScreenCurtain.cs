@@ -179,6 +179,9 @@ namespace ScreenCurtainTool
         private readonly CurtainSettings settings;
         private readonly Timer clockTimer;
 
+        /// <summary>鼠标穿透关闭时，右键幕布发出求救：请面板撤掉所有幕布</summary>
+        public event EventHandler RescueRequested;
+
         public CurtainForm(Screen screen, CurtainSettings settings)
         {
             this.settings = settings;
@@ -206,6 +209,16 @@ namespace ScreenCurtainTool
         protected override bool ShowWithoutActivation
         {
             get { return true; }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            // 只有鼠标穿透关闭时幕布才收得到鼠标事件：右键 = 应急撤掉幕布
+            if (!settings.ClickThrough && e.Button == MouseButtons.Right && RescueRequested != null)
+            {
+                RescueRequested(this, EventArgs.Empty);
+            }
         }
 
         protected override CreateParams CreateParams
@@ -269,7 +282,8 @@ namespace ScreenCurtainTool
                     size, ClientSize.Width * 0.05f, ClientSize.Height * 0.08f);
             }
 
-            if (settings.ShowHint) DrawHint(g);
+            // 鼠标穿透关闭时即使关了快捷键提示，也要保留“右键撤掉”的救命提示
+            if (settings.ShowHint || !settings.ClickThrough) DrawHint(g);
         }
 
         private void DrawHint(Graphics g)
@@ -279,7 +293,9 @@ namespace ScreenCurtainTool
             bool clockAtBottomCenter = settings.ShowClock && settings.ClockPos == 7;
             float y = clockAtBottomCenter ? 0 : ClientSize.Height - bandHeight;
             bool dark = ClockRenderer.IsDark(settings.CurtainColor);
-            string text = "Ctrl+Alt+B 显示 / 隐藏幕布      Ctrl+Alt+Q 退出";
+            string text = settings.ClickThrough
+                ? "Ctrl+Alt+B 显示 / 隐藏幕布      Ctrl+Alt+Q 退出"
+                : "右键幕布可撤掉      Ctrl+Alt+B 显示 / 隐藏幕布      Ctrl+Alt+Q 退出";
 
             using (Font font = new Font("Microsoft YaHei UI", size, FontStyle.Regular, GraphicsUnit.Pixel))
             using (StringFormat sf = new StringFormat())
@@ -1007,7 +1023,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.7.0";
+        private const string AppVersion = "1.7.1";
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
@@ -1048,6 +1064,7 @@ namespace ScreenCurtainTool
         private bool suppressAutoStartEvent;
         private bool suppressCurtainCheck;
         private bool suppressScreenEvents;
+        private bool suppressClickThroughPrompt;
 
         public ControlPanel() : this(false)
         {
@@ -1264,7 +1281,7 @@ namespace ScreenCurtainTool
             tips.SetToolTip(chkClock, "在幕布上叠加一个时钟");
             tips.SetToolTip(chkSeconds, "时分秒，不勾只显示时分");
             tips.SetToolTip(chkHint, "幕布底部那行很淡的快捷键说明，正式场合可以关掉");
-            tips.SetToolTip(chkClickThrough, "开启后幕布不吃鼠标，点哪里都还是落在下面真实的窗口上");
+            tips.SetToolTip(chkClickThrough, "开启后幕布不吃鼠标，点哪里都还是落在下面真实的窗口上；关掉后幕布会挡住点击，此时右键幕布可应急撤掉，关闭面板也会自动恢复穿透");
 
             posPad = new PositionPad();
             posPad.Caption = "时钟位置";
@@ -1797,6 +1814,26 @@ namespace ScreenCurtainTool
         private void OnAnyChanged(object sender, EventArgs e)
         {
             if (!ready) return;
+
+            // 关掉鼠标穿透是个危险操作：先明确告知三道保险，默认按钮放在“否”
+            if (sender == chkClickThrough && !chkClickThrough.Checked && settings.ClickThrough && !suppressClickThroughPrompt)
+            {
+                DialogResult r = MessageBox.Show(this,
+                    "关掉鼠标穿透后，幕布会挡住鼠标点击，整屏可能点不动。\n\n" +
+                    "保护措施：\n" +
+                    "· 关闭 / 最小化设置面板，会自动恢复鼠标穿透\n" +
+                    "· 在幕布上点右键，可应急撤掉所有幕布\n\n" +
+                    "仍要关闭鼠标穿透吗？",
+                    "关闭鼠标穿透", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                if (r != DialogResult.Yes)
+                {
+                    suppressClickThroughPrompt = true;
+                    chkClickThrough.Checked = true;
+                    suppressClickThroughPrompt = false;
+                    return;
+                }
+            }
+
             settings.ShowClock = chkClock.Checked;
             settings.ShowSeconds = chkSeconds.Checked;
             settings.ShowHint = chkHint.Checked;
@@ -1872,9 +1909,30 @@ namespace ScreenCurtainTool
             RaisePanel();
         }
 
+        private bool RestoreClickThroughIfNeeded()
+        {
+            if (curtains.Count == 0 || settings.ClickThrough) return false;
+
+            settings.ClickThrough = true;
+            if (chkClickThrough != null) chkClickThrough.Checked = true;
+            for (int i = 0; i < curtains.Count; i++)
+            {
+                curtains[i].ApplyClickThrough();
+                curtains[i].Invalidate();
+            }
+            SettingsStore.Save(settings);
+            return true;
+        }
+
         private void RaisePanel()
         {
             if (curtains.Count == 0 || !IsHandleCreated) return;
+
+            // 最后一道保险：穿透关着，但面板被隐藏/最小化（Win+D、任务栏最小化等），
+            // 400ms 内自动恢复穿透，保证任何路径都不会把鼠标锁死。
+            if (!settings.ClickThrough && (!Visible || WindowState == FormWindowState.Minimized))
+                RestoreClickThroughIfNeeded();
+
             Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
         }
@@ -1902,6 +1960,7 @@ namespace ScreenCurtainTool
             for (int i = 0; i < screens.Count; i++)
             {
                 CurtainForm f = new CurtainForm(screens[i], settings);
+                f.RescueRequested += CurtainForm_RescueRequested;
                 f.Show();
                 curtains.Add(f);
             }
@@ -1939,6 +1998,36 @@ namespace ScreenCurtainTool
             if (chkCurtainOn != null) chkCurtainOn.Checked = false;
             suppressCurtainCheck = false;
             TopMost = false;
+        }
+
+        private void CurtainForm_RescueRequested(object sender, EventArgs e)
+        {
+            // 延迟到鼠标事件结束再关窗，避免在 CurtainForm 自己的 MouseUp 里 Dispose 自己
+            if (IsHandleCreated)
+            {
+                try
+                {
+                    BeginInvoke(new MethodInvoker(PerformRescue));
+                    return;
+                }
+                catch { }
+            }
+            PerformRescue();
+        }
+
+        private void PerformRescue()
+        {
+            // 应急出口：右键幕布 -> 撤掉所有幕布并把设置面板叫回来；顺手恢复鼠标穿透
+            settings.ClickThrough = true;
+            if (chkClickThrough != null) chkClickThrough.Checked = true;
+            HideCurtainForms();
+            SettingsStore.Save(settings);
+            ShowPanel();
+            if (tray != null)
+            {
+                try { tray.ShowBalloonTip(2500, "已撤掉幕布", "右键应急出口生效，设置面板已打开。", ToolTipIcon.Info); }
+                catch { }
+            }
         }
 
         /// <summary>左侧「显示幕布」开关：勾上铺幕布，取消撤掉，与整点提醒互不影响</summary>
@@ -2090,9 +2179,24 @@ namespace ScreenCurtainTool
 
         private void HideToTray(bool silent)
         {
+            // 保险：幕布正盖着且鼠标穿透被关掉时，面板一藏起来就会整屏点不动。
+            // 关闭面板时强制恢复穿透，宁可幕布挡不住鼠标，也不能把电脑锁死。
+            bool restoredClickThrough = RestoreClickThroughIfNeeded();
+
             SettingsStore.Save(settings);
             Hide();
-            if (!silent && !balloonShown && tray != null)
+
+            if (restoredClickThrough && tray != null)
+            {
+                try
+                {
+                    tray.ShowBalloonTip(4000, "已自动恢复鼠标穿透",
+                        "关闭面板时检测到「鼠标穿透」是关的，已自动打开，避免整屏无法操作。",
+                        ToolTipIcon.Warning);
+                }
+                catch { }
+            }
+            else if (!silent && !balloonShown && tray != null)
             {
                 balloonShown = true;
                 try
