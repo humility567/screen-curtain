@@ -1029,7 +1029,6 @@ namespace ScreenCurtainTool
         private Timer keepOnTopTimer;
         private ToolTip tips;
         private NotifyIcon tray;
-        private ToolStripMenuItem trayToggleItem;
         private bool exiting;
         private bool balloonShown;
         private bool ready;
@@ -1832,14 +1831,12 @@ namespace ScreenCurtainTool
             {
                 if (curtains.Count > 0) HideCurtainForms();
             }
-            UpdateTrayToggleText();
         }
 
         private void ToggleCurtain()
         {
             if (curtains.Count > 0) HideCurtainForms();
             else ShowCurtain();
-            UpdateTrayToggleText();
         }
 
         // ---------- 托盘 ----------
@@ -1859,20 +1856,9 @@ namespace ScreenCurtainTool
 
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Items.Add("显示设置面板", null, delegate { ShowPanel(); });
-            trayToggleItem = new ToolStripMenuItem("显示幕布");
-            trayToggleItem.Click += delegate { ToggleCurtain(); };
-            menu.Items.Add(trayToggleItem);
-            menu.Items.Add("预览整点提醒", null, delegate { btnReminderPreview_Click(null, EventArgs.Empty); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出", null, delegate { ExitApp(); });
-            menu.Opening += delegate { UpdateTrayToggleText(); };
             tray.ContextMenuStrip = menu;
-        }
-
-        private void UpdateTrayToggleText()
-        {
-            if (trayToggleItem != null)
-                trayToggleItem.Text = curtains.Count > 0 ? "隐藏幕布" : "显示幕布";
         }
 
         private void ShowPanel()
