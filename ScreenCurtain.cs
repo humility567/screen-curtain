@@ -730,7 +730,14 @@ namespace ScreenCurtainTool
         {
             if (percent < 0) percent = 0;
             if (percent > 100) percent = 100;
-            int alpha = (int)Math.Round(255.0 * percent / 100.0);
+            SetOpacityAlpha((int)Math.Round(255.0 * percent / 100.0));
+        }
+
+        /// <summary>直接设置 0-255 的图层 alpha，供淡出动画逐帧使用，避免百分比取整造成台阶</summary>
+        public void SetOpacityAlpha(int alpha)
+        {
+            if (alpha < 0) alpha = 0;
+            if (alpha > 255) alpha = 255;
             Native.SetLayeredWindowAttributes(Handle, 0, (byte)alpha, Native.LWA_ALPHA);
         }
 
@@ -881,6 +888,7 @@ namespace ScreenCurtainTool
     internal class ReminderSession
     {
         private readonly int opacityPercent;   // 不透明度百分比，来自整点提醒的独立浓度设置
+        private readonly int startAlpha;       // 起始 0-255 图层 alpha，淡出直接在这个值上做
         private readonly int durationMs;       // 从出现到完全消失的总时长
 
         private readonly List<ReminderForm> forms = new List<ReminderForm>();
@@ -892,21 +900,24 @@ namespace ScreenCurtainTool
         {
             durationMs = Math.Max(2, seconds) * 1000;
             opacityPercent = Math.Max(10, Math.Min(100, opacity));
+            startAlpha = (int)Math.Round(255.0 * opacityPercent / 100.0);
 
             foreach (Screen sc in screens)
             {
                 ReminderForm f = new ReminderForm(sc, color, text);
                 f.Show();
-                f.SetOpacityPercent(opacityPercent);   // 不做淡入，直接满浓度出现
+                f.SetOpacityAlpha(startAlpha);   // 不做淡入，直接满浓度出现
                 forms.Add(f);
             }
 
             startedAt = DateTime.Now;
             timer = new Timer();
-            timer.Interval = 30;
+            timer.Interval = 15;
             timer.Tick += Tick;
             timer.Start();
         }
+
+        public bool IsClosed { get { return closed; } }
 
         public void RaiseTop()
         {
@@ -937,16 +948,17 @@ namespace ScreenCurtainTool
         {
             if (closed) return;
             double t = (DateTime.Now - startedAt).TotalMilliseconds / durationMs;
-            if (t >= 1.0) { Close(); return; }
-            // 线性：起点到终点速度完全一致，没有淡入、没有停留平台、没有加速减速
-            Apply((int)Math.Round(opacityPercent * (1.0 - t)));
+            if (t >= 1.0) { ApplyAlpha(0); Close(); return; }
+            // 线性：起点到终点速度完全一致；直接用 0-255 alpha，避免百分比取整形成阶梯
+            int alpha = (int)Math.Round(startAlpha * (1.0 - t));
+            ApplyAlpha(alpha);
         }
 
-        private void Apply(int percent)
+        private void ApplyAlpha(int alpha)
         {
             for (int i = 0; i < forms.Count; i++)
             {
-                try { forms[i].SetOpacityPercent(percent); } catch { }
+                try { forms[i].SetOpacityAlpha(alpha); } catch { }
             }
         }
     }
@@ -1060,7 +1072,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.8.7";
+        private const string AppVersion = "1.8.8";
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
@@ -1756,9 +1768,6 @@ namespace ScreenCurtainTool
 
             // 只在本面板看得见时刷新那行小字，省得白跑
             if (Visible && lblReminderNext != null) UpdateReminderStatus();
-
-            // 幕布/面板都是置顶的，提醒窗口得一直压在它们上面
-            if (reminderSession != null) reminderSession.RaiseTop();
         }
 
         private void btnReminderPreview_Click(object sender, EventArgs e)
@@ -1791,6 +1800,7 @@ namespace ScreenCurtainTool
 
             Color shade = settings.ReminderColor.IsEmpty ? settings.CurtainColor : settings.ReminderColor;
             reminderSession = new ReminderSession(screens, shade, text, seconds, settings.ReminderOpacity);
+            reminderSession.RaiseTop();   // 只抬一次，保证压过设置面板；淡出期间不再反复 relayer
             if (chime) Chime.Play();
         }
 
@@ -2177,6 +2187,9 @@ namespace ScreenCurtainTool
 
             // 下拉展开时不要再抬面板，避免把下拉列表顶掉/闪一下
             if (AnyComboDroppedDown()) return;
+
+            // 整点提醒显示期间，面板不要压到提醒窗口上面，也不要反复 relayer 造成闪烁
+            if (reminderSession != null && !reminderSession.IsClosed) return;
 
             Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
@@ -2674,6 +2687,7 @@ namespace ScreenCurtainTool
         }
     }
 }
+
 
 
 
