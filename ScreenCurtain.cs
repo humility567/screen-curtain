@@ -1028,7 +1028,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.8.2";
+        private const string AppVersion = "1.8.3";
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
@@ -1054,6 +1054,7 @@ namespace ScreenCurtainTool
         private TrackBar tbReminderOpacity;
         private Label lblReminderOpacityValue;
         private Button btnReminderCustom;
+        private Button btnCustom;
         private Label lblReminderInfo;
         private Label lblReminderNext;
         private Button btnReminderPreview;
@@ -1217,7 +1218,7 @@ namespace ScreenCurtainTool
                 x += 31;
             }
 
-            Button btnCustom = new Button();
+            btnCustom = new Button();
             btnCustom.Text = "自定义…";
             btnCustom.Location = new Point(265, 278);
             btnCustom.Size = new Size(65, 26);
@@ -1640,13 +1641,20 @@ namespace ScreenCurtainTool
 
         private void UpdateSwatchSelection()
         {
+            bool customSelected = true;
             for (int i = 0; i < swatches.Count; i++)
             {
                 Button b = swatches[i];
                 Color c = (Color)b.Tag;
                 bool selected = (c.ToArgb() == settings.CurtainColor.ToArgb());
+                if (selected) customSelected = false;
                 b.FlatAppearance.BorderSize = selected ? 3 : 1;
                 b.FlatAppearance.BorderColor = selected ? Accent : BorderGray;
+            }
+            if (btnCustom != null)
+            {
+                btnCustom.FlatAppearance.BorderSize = customSelected ? 3 : 1;
+                btnCustom.FlatAppearance.BorderColor = customSelected ? Accent : BorderGray;
             }
         }
 
