@@ -77,6 +77,7 @@ namespace ScreenCurtainTool
         public bool ReminderOn = false;    // 每到整点弹一次提醒
         public bool ReminderChime = false; // 提醒时放一段钢琴三音
         public int ReminderSeconds = 7;    // 提醒停留秒数
+        public int ReminderOpacity = 88;   // 提醒幕布浓度，10 - 100，越大越不透明
     }
 
     /// <summary>九宫格位置换算 + 时钟绘制，幕布和预览共用同一套逻辑</summary>
@@ -556,6 +557,12 @@ namespace ScreenCurtainTool
                                 if (int.TryParse(v, out sec) && sec >= 2 && sec <= 60) s.ReminderSeconds = sec;
                                 break;
                             }
+                        case "ReminderOpacity":
+                            {
+                                int op;
+                                if (int.TryParse(v, out op)) s.ReminderOpacity = Math.Max(10, Math.Min(100, op));
+                                break;
+                            }
                     }
                 }
             }
@@ -580,7 +587,8 @@ namespace ScreenCurtainTool
                     "ClockPos=" + s.ClockPos,
                     "ReminderOn=" + (s.ReminderOn ? "1" : "0"),
                     "ReminderChime=" + (s.ReminderChime ? "1" : "0"),
-                    "ReminderSeconds=" + s.ReminderSeconds
+                    "ReminderSeconds=" + s.ReminderSeconds,
+                    "ReminderOpacity=" + s.ReminderOpacity
                 };
                 System.IO.File.WriteAllLines(FilePath, lines, System.Text.Encoding.UTF8);
             }
@@ -788,7 +796,7 @@ namespace ScreenCurtainTool
     {
         private const int FadeInMs = 280;
         private const int FadeOutMs = 720;
-        private const int TargetOpacity = 88;   // 不透明度百分比
+        private readonly int opacityPercent;   // 不透明度百分比，来自整点提醒的独立浓度设置
 
         private readonly List<ReminderForm> forms = new List<ReminderForm>();
         private readonly Timer timer;
@@ -797,9 +805,10 @@ namespace ScreenCurtainTool
         private DateTime phaseAt;
         private bool closed;
 
-        public ReminderSession(IEnumerable<Screen> screens, Color color, string text, int holdSeconds)
+        public ReminderSession(IEnumerable<Screen> screens, Color color, string text, int holdSeconds, int opacity)
         {
             holdMs = Math.Max(2, holdSeconds) * 1000;
+            opacityPercent = Math.Max(10, Math.Min(100, opacity));
 
             foreach (Screen sc in screens)
             {
@@ -849,8 +858,8 @@ namespace ScreenCurtainTool
             if (phase == 0)
             {
                 double t = elapsed / FadeInMs;
-                if (t >= 1.0) { Apply(TargetOpacity); phase = 1; phaseAt = DateTime.Now; }
-                else Apply((int)Math.Round(TargetOpacity * t));
+                if (t >= 1.0) { Apply(opacityPercent); phase = 1; phaseAt = DateTime.Now; }
+                else Apply((int)Math.Round(opacityPercent * t));
             }
             else if (phase == 1)
             {
@@ -860,7 +869,7 @@ namespace ScreenCurtainTool
             {
                 double t = elapsed / FadeOutMs;
                 if (t >= 1.0) { Close(); return; }
-                Apply((int)Math.Round(TargetOpacity * (1.0 - t)));
+                Apply((int)Math.Round(opacityPercent * (1.0 - t)));
             }
         }
 
@@ -995,6 +1004,9 @@ namespace ScreenCurtainTool
         private CheckBox chkReminder;
         private CheckBox chkChime;
         private ComboBox cboReminderSeconds;
+        private TrackBar tbReminderOpacity;
+        private Label lblReminderOpacityValue;
+        private Label lblReminderInfo;
         private Label lblReminderNext;
         private Button btnReminderPreview;
         private Timer reminderTimer;
@@ -1294,9 +1306,32 @@ namespace ScreenCurtainTool
             cardReminder.Controls.Add(cboReminderSeconds);
             tips.SetToolTip(cboReminderSeconds, "提醒停留几秒，之后自动淡出");
 
+            cardReminder.Controls.Add(FieldLabel("幕布浓度", 16, 304));
+
+            lblReminderOpacityValue = new Label();
+            lblReminderOpacityValue.Text = "88%";
+            lblReminderOpacityValue.Location = new Point(184, 304);
+            lblReminderOpacityValue.Size = new Size(44, 20);
+            lblReminderOpacityValue.TextAlign = ContentAlignment.MiddleRight;
+            lblReminderOpacityValue.ForeColor = Color.FromArgb(70, 70, 70);
+            lblReminderOpacityValue.BackColor = Color.Transparent;
+            cardReminder.Controls.Add(lblReminderOpacityValue);
+
+            tbReminderOpacity = new TrackBar();
+            tbReminderOpacity.Minimum = 10;
+            tbReminderOpacity.Maximum = 100;
+            tbReminderOpacity.TickStyle = TickStyle.None;
+            tbReminderOpacity.SmallChange = 5;
+            tbReminderOpacity.LargeChange = 10;
+            tbReminderOpacity.Location = new Point(12, 322);
+            tbReminderOpacity.Size = new Size(168, 32);
+            tbReminderOpacity.ValueChanged += tbReminderOpacity_ValueChanged;
+            cardReminder.Controls.Add(tbReminderOpacity);
+            tips.SetToolTip(tbReminderOpacity, "提醒幕布的浓度：10% 几乎透明，100% 完全不透；与左边屏幕幕布的透明度各管各的");
+
             btnReminderPreview = new Button();
             btnReminderPreview.Text = "预览提醒效果";
-            btnReminderPreview.Location = new Point(16, 310);
+            btnReminderPreview.Location = new Point(16, 362);
             btnReminderPreview.Size = new Size(212, 32);
             btnReminderPreview.Click += btnReminderPreview_Click;
             StyleSecondary(btnReminderPreview);
@@ -1306,18 +1341,18 @@ namespace ScreenCurtainTool
             CardPanel infoBox = new CardPanel();
             infoBox.ShowHeader = false;
             infoBox.BackColor = Color.FromArgb(246, 250, 249);
-            infoBox.Location = new Point(16, 362);
-            infoBox.Size = new Size(212, 172);
+            infoBox.Location = new Point(16, 414);
+            infoBox.Size = new Size(212, 122);
             cardReminder.Controls.Add(infoBox);
 
-            Label infoText = new Label();
-            infoText.Text = "提醒出现时\n\n· 全屏超大时分\n· 几秒后自动淡出\n· 鼠标键盘照常使用\n· 浓度固定 88%";
-            infoText.Location = new Point(12, 10);
-            infoText.Size = new Size(188, 152);
-            infoText.ForeColor = Color.FromArgb(88, 88, 88);
-            infoText.BackColor = Color.Transparent;
-            infoText.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
-            infoBox.Controls.Add(infoText);
+            lblReminderInfo = new Label();
+            lblReminderInfo.Text = "";
+            lblReminderInfo.Location = new Point(12, 10);
+            lblReminderInfo.Size = new Size(188, 104);
+            lblReminderInfo.ForeColor = Color.FromArgb(88, 88, 88);
+            lblReminderInfo.BackColor = Color.Transparent;
+            lblReminderInfo.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
+            infoBox.Controls.Add(lblReminderInfo);
 
             // ================= 底部：程序级操作 =================
             chkAutoStart = MakeCheck("开机自动启动（登录后在托盘运行）", 12, 576, 340);
@@ -1405,6 +1440,10 @@ namespace ScreenCurtainTool
             }
             cboReminderSeconds.SelectedIndex = sel;
 
+            tbReminderOpacity.Value = Math.Max(tbReminderOpacity.Minimum, Math.Min(tbReminderOpacity.Maximum, settings.ReminderOpacity));
+            lblReminderOpacityValue.Text = settings.ReminderOpacity + "%";
+            UpdateReminderInfo();
+
             posPad.Selected = settings.ClockPos;
             posPad.Enabled = settings.ShowClock;
 
@@ -1460,6 +1499,7 @@ namespace ScreenCurtainTool
             posPad.Enabled = chkClock.Checked;
             chkChime.Enabled = chkReminder.Checked;
             cboReminderSeconds.Enabled = chkReminder.Checked;
+            tbReminderOpacity.Enabled = chkReminder.Checked;
         }
 
         // ---------- 整点提醒 ----------
@@ -1527,7 +1567,7 @@ namespace ScreenCurtainTool
             List<Screen> screens = SelectedScreens();
             if (screens.Count == 0) screens.Add(Screen.PrimaryScreen);
 
-            reminderSession = new ReminderSession(screens, settings.CurtainColor, text, seconds);
+            reminderSession = new ReminderSession(screens, settings.CurtainColor, text, seconds, settings.ReminderOpacity);
             if (chime) Chime.Play();
         }
 
@@ -1628,6 +1668,23 @@ namespace ScreenCurtainTool
             lblTransparencyValue.Text = tbTransparency.Value + "%";
             if (!ready) return;
             SyncAll();
+        }
+
+        /// <summary>整点提醒的浓度，只影响提醒幕布，跟左边屏幕幕布的透明度互不干扰</summary>
+        private void tbReminderOpacity_ValueChanged(object sender, EventArgs e)
+        {
+            lblReminderOpacityValue.Text = tbReminderOpacity.Value + "%";
+            UpdateReminderInfo();
+            if (!ready) return;
+            settings.ReminderOpacity = tbReminderOpacity.Value;
+            SettingsStore.Save(settings);
+        }
+
+        private void UpdateReminderInfo()
+        {
+            if (lblReminderInfo == null) return;
+            lblReminderInfo.Text = "提醒出现时\n\n· 全屏超大时分\n· 几秒后自动淡出\n· 鼠标键盘照常使用\n· 浓度 " +
+                (tbReminderOpacity == null ? settings.ReminderOpacity : tbReminderOpacity.Value) + "%";
         }
 
         private void OnAnyChanged(object sender, EventArgs e)
