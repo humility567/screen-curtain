@@ -156,7 +156,7 @@ namespace ScreenCurtainTool
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
-            using (Font font = new Font("Consolas", fontSize, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font font = new Font("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Pixel))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = Horizontal(s.ClockPos);
@@ -749,7 +749,7 @@ namespace ScreenCurtainTool
             float size = Math.Min(ClientSize.Height * 0.36f, ClientSize.Width * 0.155f);
             if (size < 48f) size = 48f;
 
-            using (Font font = new Font("Consolas", size, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font font = new Font("Segoe UI", size, FontStyle.Bold, GraphicsUnit.Pixel))
             using (StringFormat sf = new StringFormat())
             using (SolidBrush fore = new SolidBrush(dark ? Color.White : Color.Black))
             {
@@ -1060,7 +1060,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.8.6";
+        private const string AppVersion = "1.8.7";
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
@@ -1500,10 +1500,10 @@ namespace ScreenCurtainTool
             infoBox.Controls.Add(lblReminderInfo);
 
             // ================= 底部：程序级操作 =================
-            chkAutoStart = MakeCheck("开机自动启动（登录后在托盘运行）", 12, 576, 340);
+            chkAutoStart = MakeCheck("开机自动启动（关闭窗口后在托盘运行）", 12, 576, 340);
             chkAutoStart.CheckedChanged += chkAutoStart_CheckedChanged;
             Controls.Add(chkAutoStart);
-            tips.SetToolTip(chkAutoStart, "写入当前用户启动项，开机登录后自动在托盘待命，不弹设置面板");
+            tips.SetToolTip(chkAutoStart, "写入当前用户启动项；开机自动启动，关闭设置窗口后在托盘待命，不弹设置面板");
 
             lblHotkey = new Label();
             lblHotkey.Text = "快捷键：Ctrl+Alt+B 幕布  ·  Ctrl+Alt+P 面板  ·  Ctrl+Alt+Q 退出";
@@ -2674,6 +2674,9 @@ namespace ScreenCurtainTool
         }
     }
 }
+
+
+
 
 
 
