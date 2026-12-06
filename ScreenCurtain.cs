@@ -1028,7 +1028,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.8.0";
+        private const string AppVersion = "1.8.1";
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
@@ -1308,25 +1308,32 @@ namespace ScreenCurtainTool
             cardReminder.Size = new Size(362, 556);
             Controls.Add(cardReminder);
 
-            chkReminder = MakeCheck("开启整点提醒", 16, 42, 330);
+            chkReminder = MakeCheck("开启整点提醒", 16, 44, 330);
             chkReminder.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold, GraphicsUnit.Point);
             cardReminder.Controls.Add(chkReminder);
-            tips.SetToolTip(chkReminder, "每到整点，用幕布颜色铺满「提醒屏幕」选中的屏幕，正中显示时分，出现后匀速淡出");
+            tips.SetToolTip(chkReminder, "每到整点，用「提醒色」铺满「提醒屏幕」选中的屏幕，正中显示时分，出现后匀速淡出");
+
+            CardPanel statusBox = new CardPanel();
+            statusBox.ShowHeader = false;
+            statusBox.BackColor = Color.FromArgb(242, 249, 246);
+            statusBox.Location = new Point(16, 72);
+            statusBox.Size = new Size(330, 30);
+            cardReminder.Controls.Add(statusBox);
 
             lblReminderNext = new Label();
             lblReminderNext.Text = "";
-            lblReminderNext.Location = new Point(16, 72);
-            lblReminderNext.Size = new Size(330, 36);
-            lblReminderNext.TextAlign = ContentAlignment.TopLeft;
+            lblReminderNext.Location = new Point(10, 6);
+            lblReminderNext.Size = new Size(310, 18);
+            lblReminderNext.TextAlign = ContentAlignment.MiddleLeft;
             lblReminderNext.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
             lblReminderNext.ForeColor = TextGray;
             lblReminderNext.BackColor = Color.Transparent;
-            cardReminder.Controls.Add(lblReminderNext);
+            statusBox.Controls.Add(lblReminderNext);
 
             Label remDesc = new Label();
             remDesc.Text = "到点铺满「提醒屏幕」选中的屏幕，正中显示超大时分，出现后匀速淡出。";
-            remDesc.Location = new Point(16, 112);
-            remDesc.Size = new Size(330, 50);
+            remDesc.Location = new Point(16, 108);
+            remDesc.Size = new Size(330, 34);
             remDesc.ForeColor = TextGray;
             remDesc.BackColor = Color.Transparent;
             remDesc.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
@@ -1334,53 +1341,51 @@ namespace ScreenCurtainTool
 
             Panel lineReminder = new Panel();
             lineReminder.BackColor = Color.FromArgb(236, 236, 236);
-            lineReminder.Location = new Point(16, 176);
+            lineReminder.Location = new Point(16, 154);
             lineReminder.Size = new Size(330, 1);
             cardReminder.Controls.Add(lineReminder);
 
-            cardReminder.Controls.Add(FieldLabel("提示音", 16, 188));
+            cardReminder.Controls.Add(SectionLabel("提醒设置", 16, 164));
 
-            chkChime = MakeCheck("钢琴三音（5.6 秒）", 16, 208, 330);
-            cardReminder.Controls.Add(chkChime);
-            tips.SetToolTip(chkChime, "提醒出现时放一段钢琴三音，默认关闭以免打扰");
-
-            cardReminder.Controls.Add(FieldLabel("提醒屏幕", 16, 246));
+            cardReminder.Controls.Add(FieldLabel("提醒屏幕", 16, 188));
 
             cboReminderScreen = new ComboBox();
             cboReminderScreen.DropDownStyle = ComboBoxStyle.DropDownList;
             cboReminderScreen.FlatStyle = FlatStyle.Flat;
-            cboReminderScreen.Location = new Point(16, 266);
-            cboReminderScreen.Size = new Size(200, 26);
+            cboReminderScreen.Location = new Point(16, 208);
+            cboReminderScreen.Size = new Size(190, 26);
             cboReminderScreen.SelectedIndexChanged += cboReminderScreen_SelectedIndexChanged;
             cardReminder.Controls.Add(cboReminderScreen);
             tips.SetToolTip(cboReminderScreen, "整点提醒显示在哪块屏；和左边幕布的「显示屏幕」各管各的，可只提醒副屏");
 
-            cardReminder.Controls.Add(FieldLabel("显示时长", 222, 246));
+            cardReminder.Controls.Add(FieldLabel("显示时长", 222, 188));
 
             cboReminderSeconds = new ComboBox();
             cboReminderSeconds.DropDownStyle = ComboBoxStyle.DropDownList;
             cboReminderSeconds.FlatStyle = FlatStyle.Flat;
-            cboReminderSeconds.Location = new Point(222, 266);
+            cboReminderSeconds.Location = new Point(222, 208);
             cboReminderSeconds.Size = new Size(108, 26);
             cboReminderSeconds.SelectedIndexChanged += cboReminderSeconds_SelectedIndexChanged;
             cardReminder.Controls.Add(cboReminderSeconds);
             tips.SetToolTip(cboReminderSeconds, "从出现到完全消失的总时长，整段时间用同一个速度淡出");
 
-            cardReminder.Controls.Add(FieldLabel("幕布浓度", 16, 302));
+            cardReminder.Controls.Add(SectionLabel("提醒外观", 16, 248));
+
+            cardReminder.Controls.Add(FieldLabel("幕布浓度", 16, 272));
 
             lblReminderOpacityValue = new Label();
             lblReminderOpacityValue.Text = "88%";
-            lblReminderOpacityValue.Location = new Point(110, 302);
+            lblReminderOpacityValue.Location = new Point(150, 272);
             lblReminderOpacityValue.Size = new Size(44, 20);
             lblReminderOpacityValue.TextAlign = ContentAlignment.MiddleRight;
             lblReminderOpacityValue.ForeColor = Color.FromArgb(70, 70, 70);
             lblReminderOpacityValue.BackColor = Color.Transparent;
             cardReminder.Controls.Add(lblReminderOpacityValue);
 
-            cardReminder.Controls.Add(FieldLabel("提醒色", 180, 302));
+            cardReminder.Controls.Add(FieldLabel("提醒色", 214, 272));
 
             pnlReminderColor = new Panel();
-            pnlReminderColor.Location = new Point(232, 294);
+            pnlReminderColor.Location = new Point(214, 292);
             pnlReminderColor.Size = new Size(24, 26);
             pnlReminderColor.BorderStyle = BorderStyle.FixedSingle;
             pnlReminderColor.Cursor = Cursors.Hand;
@@ -1390,8 +1395,8 @@ namespace ScreenCurtainTool
 
             btnReminderColor = new Button();
             btnReminderColor.Text = "选择…";
-            btnReminderColor.Location = new Point(260, 294);
-            btnReminderColor.Size = new Size(70, 26);
+            btnReminderColor.Location = new Point(242, 292);
+            btnReminderColor.Size = new Size(88, 26);
             btnReminderColor.FlatStyle = FlatStyle.Flat;
             btnReminderColor.UseVisualStyleBackColor = false;
             btnReminderColor.FlatAppearance.BorderSize = 1;
@@ -1407,32 +1412,41 @@ namespace ScreenCurtainTool
             tbReminderOpacity.TickStyle = TickStyle.None;
             tbReminderOpacity.SmallChange = 5;
             tbReminderOpacity.LargeChange = 10;
-            tbReminderOpacity.Location = new Point(12, 320);
-            tbReminderOpacity.Size = new Size(330, 32);
+            tbReminderOpacity.Location = new Point(12, 292);
+            tbReminderOpacity.Size = new Size(184, 32);
             tbReminderOpacity.ValueChanged += tbReminderOpacity_ValueChanged;
             cardReminder.Controls.Add(tbReminderOpacity);
             tips.SetToolTip(tbReminderOpacity, "提醒幕布的浓度：10% 几乎透明，100% 完全不透；与左边屏幕幕布的透明度各管各的");
 
+            cardReminder.Controls.Add(FieldLabel("提示音", 16, 344));
+
+            chkChime = MakeCheck("钢琴三音（5.6 秒）", 76, 338, 254);
+            cardReminder.Controls.Add(chkChime);
+            tips.SetToolTip(chkChime, "提醒出现时放一段钢琴三音，默认关闭以免打扰");
+
             btnReminderPreview = new Button();
             btnReminderPreview.Text = "预览提醒效果";
-            btnReminderPreview.Location = new Point(16, 364);
-            btnReminderPreview.Size = new Size(330, 32);
+            btnReminderPreview.Location = new Point(16, 378);
+            btnReminderPreview.Size = new Size(330, 34);
             btnReminderPreview.Click += btnReminderPreview_Click;
             StyleSecondary(btnReminderPreview);
+            btnReminderPreview.BackColor = Color.FromArgb(240, 248, 245);
+            btnReminderPreview.ForeColor = Color.FromArgb(14, 124, 102);
+            btnReminderPreview.FlatAppearance.BorderColor = Color.FromArgb(190, 220, 212);
             cardReminder.Controls.Add(btnReminderPreview);
             tips.SetToolTip(btnReminderPreview, "立刻演示一次提醒效果，方便调颜色和时长");
 
             CardPanel infoBox = new CardPanel();
             infoBox.ShowHeader = false;
             infoBox.BackColor = Color.FromArgb(246, 250, 249);
-            infoBox.Location = new Point(16, 412);
-            infoBox.Size = new Size(330, 128);
+            infoBox.Location = new Point(16, 420);
+            infoBox.Size = new Size(330, 124);
             cardReminder.Controls.Add(infoBox);
 
             lblReminderInfo = new Label();
             lblReminderInfo.Text = "";
-            lblReminderInfo.Location = new Point(12, 10);
-            lblReminderInfo.Size = new Size(306, 112);
+            lblReminderInfo.Location = new Point(12, 8);
+            lblReminderInfo.Size = new Size(306, 108);
             lblReminderInfo.ForeColor = Color.FromArgb(88, 88, 88);
             lblReminderInfo.BackColor = Color.Transparent;
             lblReminderInfo.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
