@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
 using System.Media;
@@ -61,6 +62,9 @@ namespace ScreenCurtainTool
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
+        [DllImport("user32.dll")]
+        public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
 
         public const int SW_RESTORE = 9;
 
@@ -998,6 +1002,8 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
+        private const string AppVersion = "1.6.2";
+
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
         private readonly List<Button> swatches = new List<Button>();
@@ -1046,12 +1052,12 @@ namespace ScreenCurtainTool
             SettingsStore.Load(settings);
 
             Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
-            Text = "电脑幕布";
+            Text = "电脑幕布  v" + AppVersion;
             BackColor = FormBg;
             Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96F, 96F);
-            ClientSize = new Size(760, 668);
+            ClientSize = new Size(760, 700);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -1127,7 +1133,7 @@ namespace ScreenCurtainTool
             // ================= 卡片一：屏幕幕布 =================
             CardPanel cardCurtain = new CardPanel();
             cardCurtain.Title = "屏幕幕布";
-            cardCurtain.Subtitle = "遮屏 · 鼠标穿透 · 时钟";
+            cardCurtain.Subtitle = "遮屏不挡鼠标 · 颜色 / 透明度 / 时钟";
             cardCurtain.Accent = Accent;
             cardCurtain.Location = new Point(12, 12);
             cardCurtain.Size = new Size(362, 556);
@@ -1264,7 +1270,7 @@ namespace ScreenCurtainTool
             // ================= 卡片二：整点时间提醒 =================
             CardPanel cardReminder = new CardPanel();
             cardReminder.Title = "整点时间提醒";
-            cardReminder.Subtitle = "每小时一次";
+            cardReminder.Subtitle = "整点全屏 · 出现后匀速淡出";
             cardReminder.Accent = Color.FromArgb(14, 124, 102);
             cardReminder.Location = new Point(386, 12);
             cardReminder.Size = new Size(362, 556);
@@ -1366,19 +1372,63 @@ namespace ScreenCurtainTool
             infoBox.Controls.Add(lblReminderInfo);
 
             // ================= 底部：程序级操作 =================
-            chkAutoStart = MakeCheck("开机自动启动（登录后在托盘运行）", 12, 588, 340);
+            chkAutoStart = MakeCheck("开机自动启动（登录后在托盘运行）", 12, 576, 340);
             chkAutoStart.CheckedChanged += chkAutoStart_CheckedChanged;
             Controls.Add(chkAutoStart);
             tips.SetToolTip(chkAutoStart, "写入当前用户启动项，开机登录后自动在托盘待命，不弹设置面板");
 
             lblHotkey = new Label();
             lblHotkey.Text = "快捷键：Ctrl+Alt+B 幕布  ·  Ctrl+Alt+P 面板  ·  Ctrl+Alt+Q 退出";
-            lblHotkey.Location = new Point(12, 632);
-            lblHotkey.Size = new Size(736, 24);
+            lblHotkey.Location = new Point(12, 608);
+            lblHotkey.Size = new Size(736, 22);
             lblHotkey.ForeColor = TextGray;
             lblHotkey.BackColor = Color.Transparent;
             lblHotkey.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
             Controls.Add(lblHotkey);
+
+            Label lblHelpTitle = new Label();
+            lblHelpTitle.Text = "使用说明";
+            lblHelpTitle.Location = new Point(12, 630);
+            lblHelpTitle.AutoSize = true;
+            lblHelpTitle.ForeColor = TextDark;
+            lblHelpTitle.BackColor = Color.Transparent;
+            lblHelpTitle.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold, GraphicsUnit.Point);
+            Controls.Add(lblHelpTitle);
+
+            Label lblHelp = new Label();
+            lblHelp.Text = "幕布：勾选左上「显示幕布」盖住所选屏幕，鼠标键盘照常使用\r\n" +
+                           "提醒：每到整点全屏显示时分，出现后全程同一速度淡出\r\n" +
+                           "截图：幕布和提醒不会进入截图/录屏，可正常截取桌面";
+            lblHelp.Location = new Point(12, 647);
+            lblHelp.Size = new Size(736, 48);
+            lblHelp.ForeColor = TextGray;
+            lblHelp.BackColor = Color.Transparent;
+            lblHelp.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
+            Controls.Add(lblHelp);
+
+            LinkLabel lnkSnapshot = new LinkLabel();
+            lnkSnapshot.Text = "保存界面图";
+            lnkSnapshot.Location = new Point(516, 630);
+            lnkSnapshot.Size = new Size(104, 20);
+            lnkSnapshot.TextAlign = ContentAlignment.MiddleRight;
+            lnkSnapshot.LinkColor = Accent;
+            lnkSnapshot.ActiveLinkColor = Accent;
+            lnkSnapshot.LinkBehavior = LinkBehavior.HoverUnderline;
+            lnkSnapshot.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
+            lnkSnapshot.LinkClicked += SaveUiSnapshot;
+            lnkSnapshot.TabStop = false;
+            Controls.Add(lnkSnapshot);
+            tips.SetToolTip(lnkSnapshot, "保存一张干净的界面图到桌面：不会带鼠标悬停、按下或焦点框");
+
+            Label lblVersion = new Label();
+            lblVersion.Text = "v" + AppVersion;
+            lblVersion.Location = new Point(632, 630);
+            lblVersion.Size = new Size(116, 20);
+            lblVersion.TextAlign = ContentAlignment.MiddleRight;
+            lblVersion.ForeColor = TextGray;
+            lblVersion.BackColor = Color.Transparent;
+            lblVersion.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
+            Controls.Add(lblVersion);
 
             // Tab 顺序：先幕布，再提醒，最后程序操作
             preview.TabIndex = 0;
@@ -1846,7 +1896,7 @@ namespace ScreenCurtainTool
             tray = new NotifyIcon();
             try { tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
             catch { tray.Icon = SystemIcons.Application; }
-            tray.Text = "电脑幕布（Ctrl+Alt+B 显示 / 隐藏）";
+            tray.Text = "电脑幕布 v" + AppVersion + "（Ctrl+Alt+B 显示 / 隐藏）";
             tray.Visible = true;
             tray.MouseClick += delegate(object s, MouseEventArgs e)
             {
@@ -1859,6 +1909,61 @@ namespace ScreenCurtainTool
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出", null, delegate { ExitApp(); });
             tray.ContextMenuStrip = menu;
+        }
+
+        /// <summary>把窗口自身渲染成一张干净 PNG：不带鼠标悬停、按下和焦点框</summary>
+        internal void RenderUiTo(string path, bool moveCursorAway)
+        {
+            Point oldCursor = Cursor.Position;
+            try
+            {
+                // 先把鼠标移开并清掉焦点，避免把“悬停/按下”状态画进图里
+                if (moveCursorAway)
+                {
+                    Cursor.Position = new Point(1, 1);
+                    Application.DoEvents();
+                }
+                ActiveControl = null;
+                Application.DoEvents();
+
+                using (Bitmap bmp = new Bitmap(Width, Height))
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    IntPtr hdc = g.GetHdc();
+                    bool ok;
+                    try { ok = Native.PrintWindow(Handle, hdc, 2); }
+                    finally { g.ReleaseHdc(hdc); }
+                    if (!ok) DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
+                    bmp.Save(path, ImageFormat.Png);
+                }
+            }
+            finally
+            {
+                if (moveCursorAway) Cursor.Position = oldCursor;
+            }
+        }
+
+        /// <summary>“保存界面图”链接：渲染到桌面，并用托盘气泡告诉用户文件位置</summary>
+        private void SaveUiSnapshot(object sender, LinkLabelLinkClickedEventArgs e)
+        {
+            try
+            {
+                string dir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                if (string.IsNullOrEmpty(dir)) dir = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+                if (string.IsNullOrEmpty(dir)) dir = Application.StartupPath;
+                string path = Path.Combine(dir, "电脑幕布-界面-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".png");
+
+                RenderUiTo(path, true);
+
+                if (tray != null)
+                    tray.ShowBalloonTip(3000, "界面图已保存", "已保存到桌面：" + Path.GetFileName(path), ToolTipIcon.Info);
+                else
+                    MessageBox.Show("界面图已保存：\n" + path, "电脑幕布", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("保存界面图失败：\n" + ex.Message, "电脑幕布", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         private void ShowPanel()
@@ -2077,11 +2182,49 @@ namespace ScreenCurtainTool
             Application.SetCompatibleTextRenderingDefault(false);
 
             bool testMode = false;
+            bool snapshotMode = false;
+            string snapshotPath = null;
             bool startInTray = false;
             for (int i = 0; i < args.Length; i++)
             {
                 if (string.Equals(args[i], "--test", StringComparison.OrdinalIgnoreCase)) testMode = true;
                 if (string.Equals(args[i], "--startup", StringComparison.OrdinalIgnoreCase)) startInTray = true;
+                if (string.Equals(args[i], "--snapshot", StringComparison.OrdinalIgnoreCase))
+                {
+                    snapshotMode = true;
+                    if (i + 1 < args.Length && !args[i + 1].StartsWith("--")) snapshotPath = args[i + 1];
+                }
+            }
+
+            if (snapshotMode)
+            {
+                // 文档用：不开交互界面，直接把设置面板渲染成一张干净 PNG 后退出
+                if (string.IsNullOrEmpty(snapshotPath))
+                    snapshotPath = Path.Combine(Application.StartupPath, "效果预览-设置面板.png");
+                try
+                {
+                    using (ControlPanel p = new ControlPanel(false))
+                    {
+                        p.StartPosition = FormStartPosition.Manual;
+                        p.Location = new Point(0, 0);
+                        p.ShowInTaskbar = false;
+                        p.Show();
+                        p.Activate();
+                        for (int i = 0; i < 8; i++)
+                        {
+                            Application.DoEvents();
+                            System.Threading.Thread.Sleep(40);
+                        }
+                        p.RenderUiTo(snapshotPath, false);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    try { File.WriteAllText(Path.Combine(Application.StartupPath, "snapshot-error.txt"), ex.ToString()); }
+                    catch { }
+                    Environment.Exit(1);
+                }
+                Environment.Exit(0);
             }
 
             if (testMode)
