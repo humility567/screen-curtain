@@ -33,6 +33,9 @@ namespace ScreenCurtainTool
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_FRAMECHANGED = 0x0020;
 
+        // 让窗口不进入屏幕截图/录屏（Windows 10 2004+）
+        public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+
         public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
 
         [DllImport("user32.dll", SetLastError = true)]
@@ -56,6 +59,9 @@ namespace ScreenCurtainTool
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
         public const int SW_RESTORE = 9;
 
         [DllImport("user32.dll")]
@@ -76,7 +82,7 @@ namespace ScreenCurtainTool
         // 整点提醒
         public bool ReminderOn = false;    // 每到整点弹一次提醒
         public bool ReminderChime = false; // 提醒时放一段钢琴三音
-        public int ReminderSeconds = 7;    // 提醒停留秒数
+        public int ReminderSeconds = 7;    // 提醒从出现到完全消失的秒数（全程匀速淡出）
         public int ReminderOpacity = 88;   // 提醒幕布浓度，10 - 100，越大越不透明
     }
 
@@ -213,6 +219,8 @@ namespace ScreenCurtainTool
         {
             base.OnHandleCreated(e);
             ApplyAlpha();
+            // 截图/录屏里不出现幕布，看到的是幕布下面的真实内容
+            try { Native.SetWindowDisplayAffinity(Handle, Native.WDA_EXCLUDEFROMCAPTURE); } catch { }
         }
 
         public void ApplyAlpha()
@@ -407,6 +415,9 @@ namespace ScreenCurtainTool
     internal class PositionPad : Control
     {
         private int selected = 4;
+        private const int CaptionHeight = 16;
+
+        public string Caption = "";
 
         public event EventHandler SelectedChanged;
 
@@ -433,9 +444,10 @@ namespace ScreenCurtainTool
         {
             const int gap = 4;
             int cw = (Width - gap * 2) / 3;
-            int ch = (Height - gap * 2) / 3;
+            int ch = (Height - CaptionHeight - gap * 2) / 3;
+            int gy = Math.Max(0, y - CaptionHeight);
             int col = x / Math.Max(1, cw + gap);
-            int row = y / Math.Max(1, ch + gap);
+            int row = gy / Math.Max(1, ch + gap);
             if (col > 2) col = 2;
             if (row > 2) row = 2;
             return row * 3 + col;
@@ -452,16 +464,26 @@ namespace ScreenCurtainTool
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
+            if (!string.IsNullOrEmpty(Caption))
+            {
+                using (Font f = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point))
+                {
+                    TextRenderer.DrawText(g, Caption, f,
+                        new Rectangle(0, 0, Width, CaptionHeight),
+                        Color.FromArgb(110, 110, 110), TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                }
+            }
+
             const int gap = 4;
             int cw = (Width - gap * 2) / 3;
-            int ch = (Height - gap * 2) / 3;
+            int ch = (Height - CaptionHeight - gap * 2) / 3;
 
             for (int row = 0; row < 3; row++)
             {
                 for (int col = 0; col < 3; col++)
                 {
                     int idx = row * 3 + col;
-                    Rectangle cell = new Rectangle(col * (cw + gap), row * (ch + gap), cw, ch);
+                    Rectangle cell = new Rectangle(col * (cw + gap), CaptionHeight + row * (ch + gap), cw, ch);
                     bool isSelected = idx == selected;
 
                     using (GraphicsPath path = ClockRenderer.RoundedRect(cell, 4))
@@ -634,6 +656,13 @@ namespace ScreenCurtainTool
             }
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            // 整点提醒同样不进截图/录屏
+            try { Native.SetWindowDisplayAffinity(Handle, Native.WDA_EXCLUDEFROMCAPTURE); } catch { }
+        }
+
         /// <summary>percent 为不透明度百分比，0 全透明，100 完全不透</summary>
         public void SetOpacityPercent(int percent)
         {
@@ -786,34 +815,31 @@ namespace ScreenCurtainTool
         }
     }
 
-    /// <summary>一次提醒的生命周期：淡入 → 停留 → 淡出，可同时覆盖多块屏</summary>
+    /// <summary>一次提醒：出现即满浓度，随后从第一毫秒到消失全程同一个速度线性淡出，可同时覆盖多块屏</summary>
     internal class ReminderSession
     {
-        private const int FadeInMs = 400;
-        private const int FadeOutMs = 3200;
         private readonly int opacityPercent;   // 不透明度百分比，来自整点提醒的独立浓度设置
+        private readonly int durationMs;       // 从出现到完全消失的总时长
 
         private readonly List<ReminderForm> forms = new List<ReminderForm>();
         private readonly Timer timer;
-        private readonly int holdMs;
-        private int phase;                       // 0 淡入 / 1 停留 / 2 淡出
-        private DateTime phaseAt;
+        private readonly DateTime startedAt;
         private bool closed;
 
-        public ReminderSession(IEnumerable<Screen> screens, Color color, string text, int holdSeconds, int opacity)
+        public ReminderSession(IEnumerable<Screen> screens, Color color, string text, int seconds, int opacity)
         {
-            holdMs = Math.Max(2, holdSeconds) * 1000;
+            durationMs = Math.Max(2, seconds) * 1000;
             opacityPercent = Math.Max(10, Math.Min(100, opacity));
 
             foreach (Screen sc in screens)
             {
                 ReminderForm f = new ReminderForm(sc, color, text);
                 f.Show();
-                f.SetOpacityPercent(1);
+                f.SetOpacityPercent(opacityPercent);   // 不做淡入，直接满浓度出现
                 forms.Add(f);
             }
 
-            phaseAt = DateTime.Now;
+            startedAt = DateTime.Now;
             timer = new Timer();
             timer.Interval = 30;
             timer.Tick += Tick;
@@ -848,26 +874,10 @@ namespace ScreenCurtainTool
         private void Tick(object sender, EventArgs e)
         {
             if (closed) return;
-            double elapsed = (DateTime.Now - phaseAt).TotalMilliseconds;
-
-            if (phase == 0)
-            {
-                double t = elapsed / FadeInMs;
-                if (t >= 1.0) { Apply(opacityPercent); phase = 1; phaseAt = DateTime.Now; }
-                else Apply((int)Math.Round(opacityPercent * t));
-            }
-            else if (phase == 1)
-            {
-                if (elapsed >= holdMs) { phase = 2; phaseAt = DateTime.Now; }
-            }
-            else
-            {
-                double t = elapsed / FadeOutMs;
-                if (t >= 1.0) { Close(); return; }
-                // smoothstep：开头和结尾都放慢，像幕布缓缓落下去，而不是到点一下没
-                double eased = t * t * (3.0 - 2.0 * t);
-                Apply((int)Math.Round(opacityPercent * (1.0 - eased)));
-            }
+            double t = (DateTime.Now - startedAt).TotalMilliseconds / durationMs;
+            if (t >= 1.0) { Close(); return; }
+            // 线性：起点到终点速度完全一致，没有淡入、没有停留平台、没有加速减速
+            Apply((int)Math.Round(opacityPercent * (1.0 - t)));
         }
 
         private void Apply(int percent)
@@ -1016,8 +1026,6 @@ namespace ScreenCurtainTool
         private ReminderSession reminderSession;
         private string lastReminderHour = "";
         private string panelHotkeyText = "Ctrl+Alt+P";
-        private Button btnToggle;
-        private Button btnExit;
         private Timer keepOnTopTimer;
         private ToolTip tips;
         private NotifyIcon tray;
@@ -1231,19 +1239,10 @@ namespace ScreenCurtainTool
 
             cardCurtain.Controls.Add(SectionLabel("幕布时钟", 16, 444));
 
-            Label padLabel = new Label();
-            padLabel.Text = "时钟位置";
-            padLabel.Location = new Point(234, 444);
-            padLabel.Size = new Size(112, 20);
-            padLabel.TextAlign = ContentAlignment.MiddleRight;
-            padLabel.ForeColor = TextGray;
-            padLabel.BackColor = Color.Transparent;
-            cardCurtain.Controls.Add(padLabel);
-
             chkClock = MakeCheck("显示时间", 16, 464, 100);
             chkSeconds = MakeCheck("显示秒", 124, 464, 90);
             chkHint = MakeCheck("显示快捷键提示", 16, 492, 200);
-            chkClickThrough = MakeCheck("鼠标穿透（可继续操作下层）", 16, 518, 300);
+            chkClickThrough = MakeCheck("鼠标穿透（不挡操作）", 16, 518, 222);
 
             cardCurtain.Controls.Add(chkClock);
             cardCurtain.Controls.Add(chkSeconds);
@@ -1256,8 +1255,9 @@ namespace ScreenCurtainTool
             tips.SetToolTip(chkClickThrough, "开启后幕布不吃鼠标，点哪里都还是落在下面真实的窗口上");
 
             posPad = new PositionPad();
-            posPad.Location = new Point(246, 452);
-            posPad.Size = new Size(84, 84);
+            posPad.Caption = "时钟位置";
+            posPad.Location = new Point(246, 444);
+            posPad.Size = new Size(84, 100);
             posPad.SelectedChanged += delegate { OnPadChanged(); };
             cardCurtain.Controls.Add(posPad);
             tips.SetToolTip(posPad, "九宫格：把时钟摆到左上 … 右下任意位置");
@@ -1274,7 +1274,7 @@ namespace ScreenCurtainTool
             chkReminder = MakeCheck("开启整点提醒", 16, 42, 330);
             chkReminder.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold, GraphicsUnit.Point);
             cardReminder.Controls.Add(chkReminder);
-            tips.SetToolTip(chkReminder, "每到整点，用幕布颜色铺满所选屏幕，正中显示时分，几秒后自动淡出");
+            tips.SetToolTip(chkReminder, "每到整点，用幕布颜色铺满所选屏幕，正中显示时分，出现后匀速淡出");
 
             lblReminderNext = new Label();
             lblReminderNext.Text = "";
@@ -1287,7 +1287,7 @@ namespace ScreenCurtainTool
             cardReminder.Controls.Add(lblReminderNext);
 
             Label remDesc = new Label();
-            remDesc.Text = "到点铺满所选屏幕，正中显示超大时分，几秒后自动淡出。";
+            remDesc.Text = "到点铺满所选屏幕，正中显示超大时分，出现后匀速淡出。";
             remDesc.Location = new Point(16, 112);
             remDesc.Size = new Size(330, 50);
             remDesc.ForeColor = TextGray;
@@ -1307,7 +1307,7 @@ namespace ScreenCurtainTool
             cardReminder.Controls.Add(chkChime);
             tips.SetToolTip(chkChime, "提醒出现时放一段钢琴三音，默认关闭以免打扰");
 
-            cardReminder.Controls.Add(FieldLabel("停留时长", 16, 246));
+            cardReminder.Controls.Add(FieldLabel("显示时长", 16, 246));
 
             cboReminderSeconds = new ComboBox();
             cboReminderSeconds.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -1316,7 +1316,7 @@ namespace ScreenCurtainTool
             cboReminderSeconds.Size = new Size(100, 26);
             cboReminderSeconds.SelectedIndexChanged += cboReminderSeconds_SelectedIndexChanged;
             cardReminder.Controls.Add(cboReminderSeconds);
-            tips.SetToolTip(cboReminderSeconds, "提醒停留几秒，之后自动淡出");
+            tips.SetToolTip(cboReminderSeconds, "从出现到完全消失的总时长，整段时间用同一个速度淡出");
 
             cardReminder.Controls.Add(FieldLabel("幕布浓度", 16, 302));
 
@@ -1372,27 +1372,6 @@ namespace ScreenCurtainTool
             Controls.Add(chkAutoStart);
             tips.SetToolTip(chkAutoStart, "写入当前用户启动项，开机登录后自动在托盘待命，不弹设置面板");
 
-            btnToggle = new Button();
-            btnToggle.Text = "显示幕布";
-            btnToggle.Location = new Point(430, 578);
-            btnToggle.Size = new Size(200, 44);
-            btnToggle.FlatStyle = FlatStyle.Flat;
-            btnToggle.FlatAppearance.BorderSize = 0;
-            btnToggle.BackColor = Accent;
-            btnToggle.ForeColor = Color.White;
-            btnToggle.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Regular, GraphicsUnit.Point);
-            btnToggle.Cursor = Cursors.Hand;
-            btnToggle.Click += btnToggle_Click;
-            Controls.Add(btnToggle);
-
-            btnExit = new Button();
-            btnExit.Text = "退出";
-            btnExit.Location = new Point(642, 578);
-            btnExit.Size = new Size(106, 44);
-            btnExit.Click += btnExit_Click;
-            StyleSecondary(btnExit);
-            Controls.Add(btnExit);
-
             lblHotkey = new Label();
             lblHotkey.Text = "快捷键：Ctrl+Alt+B 幕布  ·  Ctrl+Alt+P 面板  ·  Ctrl+Alt+Q 退出";
             lblHotkey.Location = new Point(12, 632);
@@ -1416,9 +1395,7 @@ namespace ScreenCurtainTool
             cboReminderSeconds.TabIndex = 10;
             btnReminderPreview.TabIndex = 11;
             chkAutoStart.TabIndex = 12;
-            btnToggle.TabIndex = 13;
-            btnExit.TabIndex = 14;
-            posPad.TabIndex = 15;
+            posPad.TabIndex = 13;
 
             // 两张卡片的首行开关统一字重，避免 DPI 缩放后一边粗一边细
             chkCurtainOn.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold, GraphicsUnit.Point);
@@ -1471,7 +1448,6 @@ namespace ScreenCurtainTool
             UpdateSwatchSelection();
             UpdateEnabledStates();
             UpdateReminderStatus();
-            btnToggle.Text = "显示幕布";
             preview.Invalidate();
         }
 
@@ -1703,7 +1679,7 @@ namespace ScreenCurtainTool
         private void UpdateReminderInfo()
         {
             if (lblReminderInfo == null) return;
-            lblReminderInfo.Text = "提醒出现时\n\n· 全屏超大时分\n· 几秒后自动淡出\n· 鼠标键盘照常使用\n· 浓度 " +
+            lblReminderInfo.Text = "提醒出现时\n\n· 全屏超大时分\n· 出现后匀速淡出\n· 鼠标键盘照常使用\n· 浓度 " +
                 (tbReminderOpacity == null ? settings.ReminderOpacity : tbReminderOpacity.Value) + "%";
         }
 
@@ -1809,7 +1785,6 @@ namespace ScreenCurtainTool
                 curtains.Add(f);
             }
 
-            btnToggle.Text = "隐藏幕布";
             suppressCurtainCheck = true;
             if (chkCurtainOn != null) chkCurtainOn.Checked = true;
             suppressCurtainCheck = false;
@@ -1839,7 +1814,6 @@ namespace ScreenCurtainTool
             }
             curtains.Clear();
             if (keepOnTopTimer != null) keepOnTopTimer.Stop();
-            btnToggle.Text = "显示幕布";
             suppressCurtainCheck = true;
             if (chkCurtainOn != null) chkCurtainOn.Checked = false;
             suppressCurtainCheck = false;
@@ -1866,16 +1840,6 @@ namespace ScreenCurtainTool
             if (curtains.Count > 0) HideCurtainForms();
             else ShowCurtain();
             UpdateTrayToggleText();
-        }
-
-        private void btnToggle_Click(object sender, EventArgs e)
-        {
-            ToggleCurtain();
-        }
-
-        private void btnExit_Click(object sender, EventArgs e)
-        {
-            ExitApp();
         }
 
         // ---------- 托盘 ----------
