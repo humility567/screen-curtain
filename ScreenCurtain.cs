@@ -1177,7 +1177,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.8.14";
+        private const string AppVersion = "1.8.15";
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
@@ -2401,16 +2401,28 @@ namespace ScreenCurtainTool
 
         private void HideCurtainForms()
         {
-            for (int i = 0; i < curtains.Count; i++)
-            {
-                try { curtains[i].Close(); curtains[i].Dispose(); }
-                catch { }
-            }
-            curtains.Clear();
-            if (keepOnTopTimer != null) keepOnTopTimer.Stop();
+            // 先屏蔽「显示幕布」的联动，再撤窗；避免关闭过程中又被勾回来。
             suppressCurtainCheck = true;
-            if (chkCurtainOn != null) chkCurtainOn.Checked = false;
-            suppressCurtainCheck = false;
+            try
+            {
+                for (int i = 0; i < curtains.Count; i++)
+                {
+                    CurtainForm f = curtains[i];
+                    if (f == null) continue;
+                    // 应急撤幕要求“立刻看不见”：先同步隐藏，再做关闭/释放，
+                    // 不能只依赖 Close() 的消息队列处理。
+                    try { if (f.IsHandleCreated) Native.ShowWindow(f.Handle, Native.SW_HIDE); } catch { }
+                    try { f.Hide(); } catch { }
+                    try { f.Close(); f.Dispose(); } catch { }
+                }
+                curtains.Clear();
+                if (keepOnTopTimer != null) keepOnTopTimer.Stop();
+                if (chkCurtainOn != null) chkCurtainOn.Checked = false;
+            }
+            finally
+            {
+                suppressCurtainCheck = false;
+            }
             TopMost = false;
         }
 
@@ -2431,10 +2443,20 @@ namespace ScreenCurtainTool
 
         private void PerformRescue()
         {
-            // 应急出口：右键幕布 -> 撤掉所有幕布并把设置面板叫回来；顺手恢复鼠标穿透
-            settings.ClickThrough = true;
-            if (chkClickThrough != null) chkClickThrough.Checked = true;
+            // 应急出口：右键幕布 -> 先把所有幕布撤掉，再恢复鼠标穿透并叫回设置面板。
+            // 顺序不能反：以前先改穿透，某些情况下只看到穿透被重新打开，幕布却还留在屏幕上。
             HideCurtainForms();
+
+            settings.ClickThrough = true;
+            suppressClickThroughPrompt = true;
+            try
+            {
+                if (chkClickThrough != null && !chkClickThrough.Checked) chkClickThrough.Checked = true;
+            }
+            finally
+            {
+                suppressClickThroughPrompt = false;
+            }
             SettingsStore.Save(settings);
             ShowPanel();
             if (tray != null)
@@ -2813,6 +2835,7 @@ namespace ScreenCurtainTool
         }
     }
 }
+
 
 
 
