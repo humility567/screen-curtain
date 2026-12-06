@@ -1028,7 +1028,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.8.3";
+        private const string AppVersion = "1.8.4";
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
@@ -1220,8 +1220,8 @@ namespace ScreenCurtainTool
 
             btnCustom = new Button();
             btnCustom.Text = "自定义…";
-            btnCustom.Location = new Point(265, 278);
-            btnCustom.Size = new Size(65, 26);
+            btnCustom.Location = new Point(262, 278);
+            btnCustom.Size = new Size(80, 26);
             btnCustom.FlatStyle = FlatStyle.Flat;
             btnCustom.FlatAppearance.BorderSize = 1;
             btnCustom.FlatAppearance.BorderColor = BorderGray;
@@ -1261,10 +1261,12 @@ namespace ScreenCurtainTool
 
             cboScreen = new ComboBox();
             cboScreen.DropDownStyle = ComboBoxStyle.DropDownList;
-            cboScreen.FlatStyle = FlatStyle.Flat;
+            cboScreen.FlatStyle = FlatStyle.Standard;
             cboScreen.Location = new Point(16, 398);
             cboScreen.Size = new Size(330, 30);
             cboScreen.SelectedIndexChanged += cboScreen_SelectedIndexChanged;
+            cboScreen.DropDown += Combo_DropDown;
+            cboScreen.DropDownClosed += Combo_DropDownClosed;
             cardCurtain.Controls.Add(cboScreen);
             tips.SetToolTip(cboScreen, "只盖一块屏或多屏全盖");
 
@@ -1343,10 +1345,12 @@ namespace ScreenCurtainTool
 
             cboReminderScreen = new ComboBox();
             cboReminderScreen.DropDownStyle = ComboBoxStyle.DropDownList;
-            cboReminderScreen.FlatStyle = FlatStyle.Flat;
+            cboReminderScreen.FlatStyle = FlatStyle.Standard;
             cboReminderScreen.Location = new Point(16, 166);
             cboReminderScreen.Size = new Size(330, 30);
             cboReminderScreen.SelectedIndexChanged += cboReminderScreen_SelectedIndexChanged;
+            cboReminderScreen.DropDown += Combo_DropDown;
+            cboReminderScreen.DropDownClosed += Combo_DropDownClosed;
             cardReminder.Controls.Add(cboReminderScreen);
             tips.SetToolTip(cboReminderScreen, "整点提醒显示在哪块屏；和左边幕布的「显示屏幕」各管各的，可只提醒副屏");
 
@@ -1354,10 +1358,12 @@ namespace ScreenCurtainTool
 
             cboReminderSeconds = new ComboBox();
             cboReminderSeconds.DropDownStyle = ComboBoxStyle.DropDownList;
-            cboReminderSeconds.FlatStyle = FlatStyle.Flat;
+            cboReminderSeconds.FlatStyle = FlatStyle.Standard;
             cboReminderSeconds.Location = new Point(16, 224);
             cboReminderSeconds.Size = new Size(330, 30);
             cboReminderSeconds.SelectedIndexChanged += cboReminderSeconds_SelectedIndexChanged;
+            cboReminderSeconds.DropDown += Combo_DropDown;
+            cboReminderSeconds.DropDownClosed += Combo_DropDownClosed;
             cardReminder.Controls.Add(cboReminderSeconds);
             tips.SetToolTip(cboReminderSeconds, "从出现到完全消失的总时长，整段时间用同一个速度淡出");
 
@@ -1411,8 +1417,8 @@ namespace ScreenCurtainTool
 
             btnReminderCustom = new Button();
             btnReminderCustom.Text = "自定义…";
-            btnReminderCustom.Location = new Point(265, 370);
-            btnReminderCustom.Size = new Size(65, 26);
+            btnReminderCustom.Location = new Point(262, 370);
+            btnReminderCustom.Size = new Size(80, 26);
             btnReminderCustom.FlatStyle = FlatStyle.Flat;
             btnReminderCustom.UseVisualStyleBackColor = false;
             btnReminderCustom.FlatAppearance.BorderSize = 1;
@@ -2018,6 +2024,17 @@ namespace ScreenCurtainTool
             RaisePanel();
         }
 
+        // 下拉展开期间暂停“面板每 400ms 置顶”，否则会把下拉列表顶掉/闪一下
+        private void Combo_DropDown(object sender, EventArgs e)
+        {
+            if (keepOnTopTimer != null) keepOnTopTimer.Stop();
+        }
+
+        private void Combo_DropDownClosed(object sender, EventArgs e)
+        {
+            if (keepOnTopTimer != null && curtains.Count > 0) keepOnTopTimer.Start();
+        }
+
         private bool RestoreClickThroughIfNeeded()
         {
             if (curtains.Count == 0 || settings.ClickThrough) return false;
@@ -2042,8 +2059,18 @@ namespace ScreenCurtainTool
             if (!settings.ClickThrough && (!Visible || WindowState == FormWindowState.Minimized))
                 RestoreClickThroughIfNeeded();
 
+            // 下拉展开时不要再抬面板，避免把下拉列表顶掉/闪一下
+            if (AnyComboDroppedDown()) return;
+
             Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+        }
+
+        private bool AnyComboDroppedDown()
+        {
+            return (cboScreen != null && cboScreen.DroppedDown)
+                || (cboReminderScreen != null && cboReminderScreen.DroppedDown)
+                || (cboReminderSeconds != null && cboReminderSeconds.DroppedDown);
         }
 
         // ---------- 幕布 ----------
