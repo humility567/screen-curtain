@@ -1,0 +1,13 @@
+# Windows
+Thumbs.db
+desktop.ini
+
+# 构建中间产物
+*.pdb
+*.user
+*.log
+obj/
+bin/
+
+# 临时
+*.tmp

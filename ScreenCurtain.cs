@@ -1,0 +1,1425 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace ScreenCurtainTool
+{
+    internal static class Native
+    {
+        public const int WS_EX_TRANSPARENT = 0x00000020;
+        public const int WS_EX_TOOLWINDOW = 0x00000080;
+        public const int WS_EX_LAYERED = 0x00080000;
+        public const int WS_EX_NOACTIVATE = 0x08000000;
+        public const int GWL_EXSTYLE = -20;
+
+        public const uint LWA_ALPHA = 0x00000002;
+
+        public const int WM_HOTKEY = 0x0312;
+        public const uint MOD_ALT = 0x0001;
+        public const uint MOD_CONTROL = 0x0002;
+        public const uint MOD_NOREPEAT = 0x4000;
+
+        public const uint SWP_NOSIZE = 0x0001;
+        public const uint SWP_NOMOVE = 0x0002;
+        public const uint SWP_NOZORDER = 0x0004;
+        public const uint SWP_NOACTIVATE = 0x0010;
+        public const uint SWP_FRAMECHANGED = 0x0020;
+
+        public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SetLayeredWindowAttributes(IntPtr hWnd, uint crKey, byte bAlpha, uint dwFlags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        public const int SW_RESTORE = 9;
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    }
+
+    internal class CurtainSettings
+    {
+        public Color CurtainColor = Color.Black;
+        public int Transparency = 25;      // 0 - 95，数值越大越透明
+        public string ScreenKey = "ALL";   // "ALL" 或显示器设备名
+        public bool ShowClock = true;
+        public bool ShowSeconds = true;
+        public bool ShowHint = true;
+        public bool ClickThrough = true;
+        public int ClockPos = 4;           // 0-8，九宫格：左上 … 右下
+    }
+
+    /// <summary>九宫格位置换算 + 时钟绘制，幕布和预览共用同一套逻辑</summary>
+    internal static class ClockRenderer
+    {
+        public static string Text(CurtainSettings s)
+        {
+            return s.ShowSeconds ? DateTime.Now.ToString("HH:mm:ss") : DateTime.Now.ToString("HH:mm");
+        }
+
+        public static StringAlignment Horizontal(int pos)
+        {
+            int col = pos % 3;
+            if (col == 0) return StringAlignment.Near;
+            if (col == 1) return StringAlignment.Center;
+            return StringAlignment.Far;
+        }
+
+        public static StringAlignment Vertical(int pos)
+        {
+            int row = pos / 3;
+            if (row == 0) return StringAlignment.Near;
+            if (row == 1) return StringAlignment.Center;
+            return StringAlignment.Far;
+        }
+
+        public static void DrawClock(Graphics g, RectangleF area, CurtainSettings s, float fontSize, float marginX, float marginY)
+        {
+            string text = Text(s);
+            bool dark = IsDark(s.CurtainColor);
+
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            using (Font font = new Font("Consolas", fontSize, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = Horizontal(s.ClockPos);
+                sf.LineAlignment = Vertical(s.ClockPos);
+                sf.FormatFlags = StringFormatFlags.NoWrap;
+
+                RectangleF rect = new RectangleF(
+                    area.X + marginX,
+                    area.Y + marginY,
+                    Math.Max(1f, area.Width - marginX * 2f),
+                    Math.Max(1f, area.Height - marginY * 2f));
+
+                RectangleF shadowRect = rect;
+                shadowRect.Offset(0, Math.Max(2f, fontSize * 0.03f));
+
+                using (SolidBrush shadow = new SolidBrush(dark ? Color.FromArgb(70, 0, 0, 0) : Color.FromArgb(60, 255, 255, 255)))
+                {
+                    g.DrawString(text, font, shadow, shadowRect, sf);
+                }
+                using (SolidBrush fore = new SolidBrush(dark ? Color.White : Color.Black))
+                {
+                    g.DrawString(text, font, fore, rect, sf);
+                }
+            }
+        }
+
+        public static bool IsDark(Color c)
+        {
+            double luminance = (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255.0;
+            return luminance < 0.55;
+        }
+
+        public static GraphicsPath RoundedRect(Rectangle r, int radius)
+        {
+            GraphicsPath path = new GraphicsPath();
+            int d = radius * 2;
+            if (d <= 0)
+            {
+                path.AddRectangle(r);
+                return path;
+            }
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d - 1, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d - 1, r.Bottom - d - 1, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d - 1, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
+    internal class CurtainForm : Form
+    {
+        private readonly CurtainSettings settings;
+        private readonly Timer clockTimer;
+
+        public CurtainForm(Screen screen, CurtainSettings settings)
+        {
+            this.settings = settings;
+
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            Bounds = screen.Bounds;
+            TopMost = true;
+            ShowInTaskbar = false;
+            BackColor = settings.CurtainColor;
+            Cursor = Cursors.Default;
+
+            clockTimer = new Timer();
+            clockTimer.Interval = 200;
+            clockTimer.Tick += clockTimer_Tick;
+            clockTimer.Start();
+        }
+
+        private void clockTimer_Tick(object sender, EventArgs e)
+        {
+            if (settings.ShowClock || settings.ShowHint) Invalidate();
+        }
+
+        protected override bool ShowWithoutActivation
+        {
+            get { return true; }
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE;
+                // 基类构造期间 settings 尚未赋值，需要判空
+                if (settings != null && settings.ClickThrough) cp.ExStyle |= Native.WS_EX_TRANSPARENT;
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyAlpha();
+        }
+
+        public void ApplyAlpha()
+        {
+            int t = settings.Transparency;
+            if (t < 0) t = 0;
+            if (t > 95) t = 95;
+            byte alpha = (byte)Math.Round(255.0 * (100 - t) / 100.0);
+            if (alpha < 1) alpha = 1;
+            Native.SetLayeredWindowAttributes(Handle, 0, alpha, Native.LWA_ALPHA);
+        }
+
+        public void ApplyColor()
+        {
+            BackColor = settings.CurtainColor;
+            Invalidate();
+        }
+
+        public void ApplyClickThrough()
+        {
+            int ex = Native.GetWindowLong(Handle, Native.GWL_EXSTYLE);
+            if (settings.ClickThrough) ex |= Native.WS_EX_TRANSPARENT;
+            else ex &= ~Native.WS_EX_TRANSPARENT;
+            Native.SetWindowLong(Handle, Native.GWL_EXSTYLE, ex);
+            Native.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_FRAMECHANGED);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            using (SolidBrush bg = new SolidBrush(settings.CurtainColor))
+            {
+                g.FillRectangle(bg, ClientRectangle);
+            }
+
+            if (settings.ShowClock)
+            {
+                float size = Math.Max(36f, ClientSize.Height / 8f);
+                ClockRenderer.DrawClock(g, new RectangleF(0, 0, ClientSize.Width, ClientSize.Height), settings,
+                    size, ClientSize.Width * 0.05f, ClientSize.Height * 0.08f);
+            }
+
+            if (settings.ShowHint) DrawHint(g);
+        }
+
+        private void DrawHint(Graphics g)
+        {
+            float size = Math.Max(13f, ClientSize.Height / 160f);
+            float bandHeight = Math.Max(60f, size * 4f);
+            bool clockAtBottomCenter = settings.ShowClock && settings.ClockPos == 7;
+            float y = clockAtBottomCenter ? 0 : ClientSize.Height - bandHeight;
+            bool dark = ClockRenderer.IsDark(settings.CurtainColor);
+            string text = "Ctrl+Alt+B 显示 / 隐藏幕布      Ctrl+Alt+Q 退出";
+
+            using (Font font = new Font("Microsoft YaHei UI", size, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = StringAlignment.Center;
+                sf.LineAlignment = StringAlignment.Center;
+                RectangleF rect = new RectangleF(0, y, ClientSize.Width, bandHeight);
+                using (SolidBrush fore = new SolidBrush(dark ? Color.FromArgb(70, 255, 255, 255) : Color.FromArgb(75, 0, 0, 0)))
+                {
+                    g.DrawString(text, font, fore, rect, sf);
+                }
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && clockTimer != null) clockTimer.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>面板内的实时预览：既是效果预览，也是时钟位置的点击选择器</summary>
+    internal class CurtainPreview : Control
+    {
+        private readonly CurtainSettings settings;
+        private int hoverCell = -1;
+
+        public event EventHandler PositionPicked;
+
+        public CurtainPreview(CurtainSettings settings)
+        {
+            this.settings = settings;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Color.FromArgb(248, 248, 248);
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int cell = CellAt(e.X, e.Y);
+            if (cell != hoverCell)
+            {
+                hoverCell = cell;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (hoverCell != -1)
+            {
+                hoverCell = -1;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            int cell = CellAt(e.X, e.Y);
+            if (cell < 0) return;
+            settings.ClockPos = cell;
+            Invalidate();
+            if (PositionPicked != null) PositionPicked(this, EventArgs.Empty);
+        }
+
+        private int CellAt(int x, int y)
+        {
+            if (Width <= 0 || Height <= 0) return -1;
+            int col = x < Width / 3 ? 0 : (x < Width * 2 / 3 ? 1 : 2);
+            int row = y < Height / 3 ? 0 : (y < Height * 2 / 3 ? 1 : 2);
+            return row * 3 + col;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath path = ClockRenderer.RoundedRect(r, 8))
+            {
+                using (LinearGradientBrush backdrop = new LinearGradientBrush(r, Color.FromArgb(32, 74, 122), Color.FromArgb(14, 34, 58), 90f))
+                {
+                    g.FillPath(backdrop, path);
+                }
+
+                int alpha = (int)Math.Round(255.0 * (100 - settings.Transparency) / 100.0);
+                if (alpha < 1) alpha = 1;
+                if (alpha > 255) alpha = 255;
+                using (SolidBrush overlay = new SolidBrush(Color.FromArgb(alpha, settings.CurtainColor)))
+                {
+                    g.FillPath(overlay, path);
+                }
+
+                using (Pen border = new Pen(Color.FromArgb(214, 214, 214)))
+                {
+                    g.DrawPath(border, path);
+                }
+            }
+
+            // 当前选中的九宫格区域 + 悬停高亮
+            Rectangle selected = CellRect(settings.ClockPos);
+            using (SolidBrush fill = new SolidBrush(Color.FromArgb(26, 0, 120, 212)))
+            {
+                g.FillRectangle(fill, Rectangle.Inflate(selected, -2, -2));
+            }
+            using (Pen pen = new Pen(Color.FromArgb(185, 0, 120, 212), 1.2f))
+            {
+                pen.DashStyle = DashStyle.Dash;
+                g.DrawRectangle(pen, Rectangle.Inflate(selected, -2, -2));
+            }
+            if (hoverCell >= 0 && hoverCell != settings.ClockPos)
+            {
+                Rectangle hover = CellRect(hoverCell);
+                using (SolidBrush fill = new SolidBrush(Color.FromArgb(24, 255, 255, 255)))
+                {
+                    g.FillRectangle(fill, Rectangle.Inflate(hover, -1, -1));
+                }
+            }
+
+            if (settings.ShowClock)
+            {
+                float fontSize = Math.Max(15f, Height * 0.20f);
+                ClockRenderer.DrawClock(g, new RectangleF(0, 0, Width, Height), settings,
+                    fontSize, Width * 0.055f, Height * 0.09f);
+            }
+        }
+
+        private Rectangle CellRect(int pos)
+        {
+            int col = pos % 3;
+            int row = pos / 3;
+            int cw = Width / 3;
+            int ch = Height / 3;
+            return new Rectangle(col * cw, row * ch, col == 2 ? Width - cw * 2 : cw, row == 2 ? Height - ch * 2 : ch);
+        }
+    }
+
+    /// <summary>九宫格位置选择控件</summary>
+    internal class PositionPad : Control
+    {
+        private int selected = 4;
+
+        public event EventHandler SelectedChanged;
+
+        public PositionPad()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Color.FromArgb(248, 248, 248);
+            Cursor = Cursors.Hand;
+        }
+
+        public int Selected
+        {
+            get { return selected; }
+            set
+            {
+                if (selected == value) return;
+                selected = value;
+                Invalidate();
+                if (SelectedChanged != null) SelectedChanged(this, EventArgs.Empty);
+            }
+        }
+
+        private int CellAt(int x, int y)
+        {
+            const int gap = 4;
+            int cw = (Width - gap * 2) / 3;
+            int ch = (Height - gap * 2) / 3;
+            int col = x / Math.Max(1, cw + gap);
+            int row = y / Math.Max(1, ch + gap);
+            if (col > 2) col = 2;
+            if (row > 2) row = 2;
+            return row * 3 + col;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            Selected = CellAt(e.X, e.Y);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            const int gap = 4;
+            int cw = (Width - gap * 2) / 3;
+            int ch = (Height - gap * 2) / 3;
+
+            for (int row = 0; row < 3; row++)
+            {
+                for (int col = 0; col < 3; col++)
+                {
+                    int idx = row * 3 + col;
+                    Rectangle cell = new Rectangle(col * (cw + gap), row * (ch + gap), cw, ch);
+                    bool isSelected = idx == selected;
+
+                    using (GraphicsPath path = ClockRenderer.RoundedRect(cell, 4))
+                    using (SolidBrush fill = new SolidBrush(isSelected ? Color.FromArgb(0, 120, 212) : Color.FromArgb(233, 233, 233)))
+                    using (Pen pen = new Pen(isSelected ? Color.FromArgb(0, 120, 212) : Color.FromArgb(208, 208, 208)))
+                    {
+                        g.FillPath(fill, path);
+                        g.DrawPath(pen, path);
+                    }
+
+                    int dot = isSelected ? 6 : 4;
+                    using (SolidBrush dotBrush = new SolidBrush(isSelected ? Color.White : Color.FromArgb(146, 146, 146)))
+                    {
+                        g.FillEllipse(dotBrush, cell.X + (cell.Width - dot) / 2f, cell.Y + (cell.Height - dot) / 2f, dot, dot);
+                    }
+                }
+            }
+        }
+    }
+
+    internal class ScreenChoice
+    {
+        public string Key;
+        public string Text;
+
+        public ScreenChoice(string key, string text)
+        {
+            Key = key;
+            Text = text;
+        }
+
+        public override string ToString()
+        {
+            return Text;
+        }
+    }
+
+    /// <summary>把用户的设置记在 %APPDATA%\电脑幕布\settings.ini，下次打开沿用</summary>
+    internal static class SettingsStore
+    {
+        private static string FilePath
+        {
+            get
+            {
+                string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "电脑幕布");
+                return System.IO.Path.Combine(dir, "settings.ini");
+            }
+        }
+
+        public static void Load(CurtainSettings s)
+        {
+            try
+            {
+                if (!System.IO.File.Exists(FilePath)) return;
+                string[] lines = System.IO.File.ReadAllLines(FilePath);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i];
+                    int idx = line.IndexOf('=');
+                    if (idx <= 0) continue;
+                    string k = line.Substring(0, idx).Trim();
+                    string v = line.Substring(idx + 1).Trim();
+                    switch (k)
+                    {
+                        case "Color": s.CurtainColor = ParseColor(v, s.CurtainColor); break;
+                        case "Transparency":
+                            {
+                                int t;
+                                if (int.TryParse(v, out t)) s.Transparency = Math.Max(0, Math.Min(95, t));
+                                break;
+                            }
+                        case "Screen": if (v.Length > 0) s.ScreenKey = v; break;
+                        case "ShowClock": s.ShowClock = v == "1"; break;
+                        case "ShowSeconds": s.ShowSeconds = v == "1"; break;
+                        case "ShowHint": s.ShowHint = v == "1"; break;
+                        case "ClickThrough": s.ClickThrough = v == "1"; break;
+                        case "ClockPos":
+                            {
+                                int p;
+                                if (int.TryParse(v, out p) && p >= 0 && p <= 8) s.ClockPos = p;
+                                break;
+                            }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        public static void Save(CurtainSettings s)
+        {
+            try
+            {
+                string dir = System.IO.Path.GetDirectoryName(FilePath);
+                if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
+                string[] lines = new string[]
+                {
+                    "Color=" + s.CurtainColor.R.ToString("X2") + s.CurtainColor.G.ToString("X2") + s.CurtainColor.B.ToString("X2"),
+                    "Transparency=" + s.Transparency,
+                    "Screen=" + s.ScreenKey,
+                    "ShowClock=" + (s.ShowClock ? "1" : "0"),
+                    "ShowSeconds=" + (s.ShowSeconds ? "1" : "0"),
+                    "ShowHint=" + (s.ShowHint ? "1" : "0"),
+                    "ClickThrough=" + (s.ClickThrough ? "1" : "0"),
+                    "ClockPos=" + s.ClockPos
+                };
+                System.IO.File.WriteAllLines(FilePath, lines, System.Text.Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private static Color ParseColor(string v, Color fallback)
+        {
+            try
+            {
+                int rgb = Convert.ToInt32(v, 16);
+                return Color.FromArgb((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+            }
+            catch { return fallback; }
+        }
+    }
+
+    internal class ControlPanel : Form
+    {
+        private const int HOTKEY_TOGGLE = 0x1001;
+        private const int HOTKEY_QUIT = 0x1002;
+        private const int HOTKEY_PANEL = 0x1003;
+
+        private static readonly Color Accent = Color.FromArgb(0, 120, 212);
+        private static readonly Color BorderGray = Color.FromArgb(206, 206, 206);
+        private static readonly Color TextGray = Color.FromArgb(110, 110, 110);
+        private static readonly Color TextDark = Color.FromArgb(38, 38, 38);
+        private static readonly Color FormBg = Color.FromArgb(248, 248, 248);
+
+        private static readonly Color[] Presets = new Color[]
+        {
+            Color.FromArgb(0, 0, 0),
+            Color.FromArgb(32, 32, 32),
+            Color.FromArgb(64, 64, 64),
+            Color.FromArgb(128, 128, 128),
+            Color.FromArgb(255, 255, 255),
+            Color.FromArgb(11, 37, 69),
+            Color.FromArgb(14, 59, 46),
+            Color.FromArgb(240, 232, 214)
+        };
+
+        private readonly CurtainSettings settings = new CurtainSettings();
+        private readonly List<CurtainForm> curtains = new List<CurtainForm>();
+        private readonly List<Button> swatches = new List<Button>();
+
+        private CurtainPreview preview;
+        private PositionPad posPad;
+        private ComboBox cboScreen;
+        private TrackBar tbTransparency;
+        private Label lblTransparencyValue;
+        private Label lblHotkey;
+        private CheckBox chkClock;
+        private CheckBox chkSeconds;
+        private CheckBox chkHint;
+        private CheckBox chkClickThrough;
+        private CheckBox chkAutoStart;
+        private Button btnToggle;
+        private Button btnExit;
+        private Timer keepOnTopTimer;
+        private ToolTip tips;
+        private NotifyIcon tray;
+        private ToolStripMenuItem trayToggleItem;
+        private bool exiting;
+        private bool balloonShown;
+        private bool ready;
+        private bool startHidden;
+        private bool suppressAutoStartEvent;
+
+        public ControlPanel() : this(false)
+        {
+        }
+
+        public ControlPanel(bool startHiddenInTray)
+        {
+            startHidden = startHiddenInTray;
+            SettingsStore.Load(settings);
+
+            Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+            Text = "电脑幕布";
+            BackColor = FormBg;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            ClientSize = new Size(460, 668);
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            TopMost = false;
+
+            // 开机自启时不弹面板，直接缩到托盘：先设成全透明，出现后立刻藏起来，避免窗口闪一下
+            if (startHidden) Opacity = 0;
+
+            BuildUi();
+            LoadSettingsToUi();
+            ready = true;
+        }
+
+        // ---------- 构建界面 ----------
+
+        private Label SectionLabel(string text, int x, int y)
+        {
+            Label lbl = new Label();
+            lbl.Text = text;
+            lbl.Location = new Point(x, y);
+            lbl.AutoSize = true;
+            lbl.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold, GraphicsUnit.Point);
+            lbl.ForeColor = TextDark;
+            lbl.BackColor = Color.Transparent;
+            return lbl;
+        }
+
+        private Label FieldLabel(string text, int x, int y)
+        {
+            Label lbl = new Label();
+            lbl.Text = text;
+            lbl.Location = new Point(x, y);
+            lbl.AutoSize = true;
+            lbl.ForeColor = Color.FromArgb(70, 70, 70);
+            lbl.BackColor = Color.Transparent;
+            return lbl;
+        }
+
+        private static void StyleSecondary(Button b)
+        {
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderSize = 1;
+            b.FlatAppearance.BorderColor = BorderGray;
+            b.BackColor = Color.FromArgb(252, 252, 252);
+            b.ForeColor = TextDark;
+            b.Cursor = Cursors.Hand;
+        }
+
+        private CheckBox MakeCheck(string text, int x, int y, int width)
+        {
+            CheckBox c = new CheckBox();
+            c.Text = text;
+            c.Location = new Point(x, y);
+            c.Size = new Size(width, 26);
+            c.AutoSize = false;
+            c.BackColor = Color.Transparent;
+            c.ForeColor = TextDark;
+            c.CheckedChanged += OnAnyChanged;
+            return c;
+        }
+
+        private void BuildUi()
+        {
+            tips = new ToolTip();
+            tips.AutoPopDelay = 8000;
+            tips.InitialDelay = 400;
+
+            // ---- 预览 ----
+            preview = new CurtainPreview(settings);
+            preview.Location = new Point(18, 14);
+            preview.Size = new Size(424, 170);
+            preview.PositionPicked += delegate { OnPreviewPicked(); };
+            Controls.Add(preview);
+            tips.SetToolTip(preview, "点击预览图中任意位置，即可把时钟摆到那块区域");
+
+            Label caption = new Label();
+            caption.Text = "点击预览图设置时钟位置";
+            caption.Location = new Point(18, 188);
+            caption.AutoSize = true;
+            caption.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
+            caption.ForeColor = TextGray;
+            caption.BackColor = Color.Transparent;
+            Controls.Add(caption);
+
+            // ---- 颜色 ----
+            Controls.Add(SectionLabel("幕布颜色", 18, 214));
+
+            int x = 18;
+            for (int i = 0; i < Presets.Length; i++)
+            {
+                Color c = Presets[i];
+                Button b = new Button();
+                b.Size = new Size(32, 32);
+                b.Location = new Point(x, 238);
+                b.FlatStyle = FlatStyle.Flat;
+                b.FlatAppearance.BorderSize = 1;
+                b.FlatAppearance.BorderColor = BorderGray;
+                b.BackColor = c;
+                b.TabStop = false;
+                b.Cursor = Cursors.Hand;
+                b.Tag = c;
+                b.Click += swatch_Click;
+                Controls.Add(b);
+                swatches.Add(b);
+                x += 40;
+            }
+
+            Button btnCustom = new Button();
+            btnCustom.Text = "自定义…";
+            btnCustom.Location = new Point(338, 238);
+            btnCustom.Size = new Size(104, 32);
+            btnCustom.FlatStyle = FlatStyle.Flat;
+            btnCustom.FlatAppearance.BorderSize = 1;
+            btnCustom.FlatAppearance.BorderColor = BorderGray;
+            btnCustom.BackColor = Color.FromArgb(252, 252, 252);
+            btnCustom.ForeColor = TextDark;
+            btnCustom.Cursor = Cursors.Hand;
+            btnCustom.Click += btnCustom_Click;
+            Controls.Add(btnCustom);
+            tips.SetToolTip(btnCustom, "打开调色板，任意指定幕布颜色");
+
+            // ---- 透明度 ----
+            Controls.Add(FieldLabel("透明度", 18, 288));
+
+            lblTransparencyValue = new Label();
+            lblTransparencyValue.Text = "25%";
+            lblTransparencyValue.Location = new Point(328, 288);
+            lblTransparencyValue.Size = new Size(114, 20);
+            lblTransparencyValue.TextAlign = ContentAlignment.MiddleRight;
+            lblTransparencyValue.ForeColor = TextDark;
+            lblTransparencyValue.BackColor = Color.Transparent;
+            Controls.Add(lblTransparencyValue);
+
+            tbTransparency = new TrackBar();
+            tbTransparency.Minimum = 0;
+            tbTransparency.Maximum = 95;
+            tbTransparency.TickFrequency = 5;
+            tbTransparency.SmallChange = 5;
+            tbTransparency.LargeChange = 10;
+            tbTransparency.Location = new Point(14, 306);
+            tbTransparency.Size = new Size(432, 42);
+            tbTransparency.ValueChanged += tbTransparency_ValueChanged;
+            Controls.Add(tbTransparency);
+            tips.SetToolTip(tbTransparency, "数值越大越透明：0 完全不透，95 几乎看不见");
+
+            // ---- 屏幕 ----
+            Controls.Add(FieldLabel("显示屏幕", 18, 356));
+
+            cboScreen = new ComboBox();
+            cboScreen.DropDownStyle = ComboBoxStyle.DropDownList;
+            cboScreen.FlatStyle = FlatStyle.Flat;
+            cboScreen.Location = new Point(18, 378);
+            cboScreen.Size = new Size(424, 30);
+            cboScreen.SelectedIndexChanged += cboScreen_SelectedIndexChanged;
+            Controls.Add(cboScreen);
+            tips.SetToolTip(cboScreen, "只盖一块屏或多屏全盖");
+
+            // ---- 时间 ----
+            Controls.Add(SectionLabel("时间显示", 18, 418));
+            Controls.Add(SectionLabel("时钟位置", 300, 418));
+
+            chkClock = MakeCheck("显示时间", 18, 440, 110);
+            chkSeconds = MakeCheck("显示秒", 140, 440, 90);
+            chkHint = MakeCheck("显示快捷键提示", 18, 470, 200);
+            chkClickThrough = MakeCheck("鼠标穿透（可继续操作下层）", 18, 500, 270);
+            chkAutoStart = MakeCheck("开机自动启动（登录后在托盘运行）", 18, 530, 424);
+            chkAutoStart.CheckedChanged += chkAutoStart_CheckedChanged;
+
+            Controls.Add(chkClock);
+            Controls.Add(chkSeconds);
+            Controls.Add(chkHint);
+            Controls.Add(chkClickThrough);
+            Controls.Add(chkAutoStart);
+
+            tips.SetToolTip(chkClock, "在幕布上叠加一个时钟");
+            tips.SetToolTip(chkSeconds, "时分秒，不勾只显示时分");
+            tips.SetToolTip(chkHint, "幕布底部那行很淡的快捷键说明，正式场合可以关掉");
+            tips.SetToolTip(chkClickThrough, "开启后幕布不吃鼠标，点哪里都还是落在下面真实的窗口上");
+            tips.SetToolTip(chkAutoStart, "写入当前用户启动项，开机登录后自动在托盘待命，不弹设置面板");
+
+            posPad = new PositionPad();
+            posPad.Location = new Point(300, 440);
+            posPad.Size = new Size(84, 84);
+            posPad.SelectedChanged += delegate { OnPadChanged(); };
+            Controls.Add(posPad);
+            tips.SetToolTip(posPad, "九宫格：把时钟摆到左上 … 右下任意位置");
+
+            // ---- 操作 ----
+            btnToggle = new Button();
+            btnToggle.Text = "显示幕布";
+            btnToggle.Location = new Point(18, 566);
+            btnToggle.Size = new Size(250, 46);
+            btnToggle.FlatStyle = FlatStyle.Flat;
+            btnToggle.FlatAppearance.BorderSize = 0;
+            btnToggle.BackColor = Accent;
+            btnToggle.ForeColor = Color.White;
+            btnToggle.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Regular, GraphicsUnit.Point);
+            btnToggle.Cursor = Cursors.Hand;
+            btnToggle.Click += btnToggle_Click;
+            Controls.Add(btnToggle);
+
+            btnExit = new Button();
+            btnExit.Text = "退出";
+            btnExit.Location = new Point(282, 566);
+            btnExit.Size = new Size(160, 46);
+            btnExit.Click += btnExit_Click;
+            StyleSecondary(btnExit);
+            Controls.Add(btnExit);
+
+            lblHotkey = new Label();
+            lblHotkey.Text = "快捷键：Ctrl+Alt+B 幕布  ·  Ctrl+Alt+P 面板  ·  Ctrl+Alt+Q 退出";
+            lblHotkey.Location = new Point(18, 620);
+            lblHotkey.Size = new Size(424, 34);
+            lblHotkey.ForeColor = TextGray;
+            lblHotkey.BackColor = Color.Transparent;
+            lblHotkey.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
+            Controls.Add(lblHotkey);
+
+            // Tab 顺序：从上到下走
+            preview.TabIndex = 0;
+            btnCustom.TabIndex = 1;
+            tbTransparency.TabIndex = 2;
+            cboScreen.TabIndex = 3;
+            chkClock.TabIndex = 4;
+            chkSeconds.TabIndex = 5;
+            chkHint.TabIndex = 6;
+            chkClickThrough.TabIndex = 7;
+            chkAutoStart.TabIndex = 8;
+            posPad.TabIndex = 9;
+            btnToggle.TabIndex = 10;
+            btnExit.TabIndex = 11;
+        }
+
+        private void LoadSettingsToUi()
+        {
+            tbTransparency.Value = Math.Max(tbTransparency.Minimum, Math.Min(tbTransparency.Maximum, settings.Transparency));
+            lblTransparencyValue.Text = settings.Transparency + "%";
+
+            chkClock.Checked = settings.ShowClock;
+            chkSeconds.Checked = settings.ShowSeconds;
+            chkHint.Checked = settings.ShowHint;
+            chkClickThrough.Checked = settings.ClickThrough;
+
+            suppressAutoStartEvent = true;
+            chkAutoStart.Checked = IsAutoStartEnabled();
+            suppressAutoStartEvent = false;
+
+            posPad.Selected = settings.ClockPos;
+            posPad.Enabled = settings.ShowClock;
+
+            RebuildScreenList();
+            UpdateSwatchSelection();
+            UpdateEnabledStates();
+            btnToggle.Text = "显示幕布";
+            preview.Invalidate();
+        }
+
+        private void RebuildScreenList()
+        {
+            cboScreen.Items.Clear();
+            cboScreen.Items.Add(new ScreenChoice("ALL", "全部显示器（" + Screen.AllScreens.Length + " 台）"));
+
+            Screen[] screens = Screen.AllScreens;
+            for (int i = 0; i < screens.Length; i++)
+            {
+                Rectangle b = screens[i].Bounds;
+                string text = string.Format("显示器 {0}：{1}×{2}{3}", i + 1, b.Width, b.Height, screens[i].Primary ? "（主屏）" : "");
+                cboScreen.Items.Add(new ScreenChoice(screens[i].DeviceName, text));
+            }
+
+            int index = 0;
+            for (int i = 0; i < cboScreen.Items.Count; i++)
+            {
+                if (((ScreenChoice)cboScreen.Items[i]).Key == settings.ScreenKey)
+                {
+                    index = i;
+                    break;
+                }
+            }
+            cboScreen.SelectedIndex = index;
+            settings.ScreenKey = ((ScreenChoice)cboScreen.Items[index]).Key;
+        }
+
+        private void UpdateSwatchSelection()
+        {
+            for (int i = 0; i < swatches.Count; i++)
+            {
+                Button b = swatches[i];
+                Color c = (Color)b.Tag;
+                bool selected = (c.ToArgb() == settings.CurtainColor.ToArgb());
+                b.FlatAppearance.BorderSize = selected ? 3 : 1;
+                b.FlatAppearance.BorderColor = selected ? Accent : BorderGray;
+            }
+        }
+
+        private void UpdateEnabledStates()
+        {
+            chkSeconds.Enabled = chkClock.Checked;
+            posPad.Enabled = chkClock.Checked;
+        }
+
+        // ---------- 开机自启 ----------
+
+        private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string RunValueName = "电脑幕布";
+
+        private static string AutoStartCommand()
+        {
+            return "\"" + Application.ExecutablePath + "\" --startup";
+        }
+
+        private static string ReadAutoStartValue()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKeyPath, false))
+                {
+                    if (key == null) return null;
+                    return key.GetValue(RunValueName) as string;
+                }
+            }
+            catch { return null; }
+        }
+
+        private static bool IsAutoStartEnabled()
+        {
+            return !string.IsNullOrEmpty(ReadAutoStartValue());
+        }
+
+        private static bool WriteAutoStart(bool enable)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKeyPath))
+                {
+                    if (key == null) return false;
+                    if (enable) key.SetValue(RunValueName, AutoStartCommand(), RegistryValueKind.String);
+                    else if (key.GetValue(RunValueName) != null) key.DeleteValue(RunValueName, false);
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private void chkAutoStart_CheckedChanged(object sender, EventArgs e)
+        {
+            if (!ready || suppressAutoStartEvent) return;
+            if (WriteAutoStart(chkAutoStart.Checked)) return;
+
+            suppressAutoStartEvent = true;
+            try
+            {
+                chkAutoStart.Checked = !chkAutoStart.Checked;
+                MessageBox.Show(this, "写入开机启动项失败：可能被安全软件拦截，或当前账户无权修改启动项。",
+                    "电脑幕布", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally { suppressAutoStartEvent = false; }
+        }
+
+        // ---------- 交互 ----------
+
+        private void SetColor(Color c)
+        {
+            settings.CurtainColor = c;
+            UpdateSwatchSelection();
+            SyncAll();
+        }
+
+        private void swatch_Click(object sender, EventArgs e)
+        {
+            Button b = sender as Button;
+            if (b == null) return;
+            SetColor((Color)b.Tag);
+        }
+
+        private void btnCustom_Click(object sender, EventArgs e)
+        {
+            using (ColorDialog dlg = new ColorDialog())
+            {
+                dlg.FullOpen = true;
+                dlg.Color = settings.CurtainColor;
+                if (dlg.ShowDialog(this) == DialogResult.OK) SetColor(dlg.Color);
+            }
+        }
+
+        private void tbTransparency_ValueChanged(object sender, EventArgs e)
+        {
+            settings.Transparency = tbTransparency.Value;
+            lblTransparencyValue.Text = tbTransparency.Value + "%";
+            if (!ready) return;
+            SyncAll();
+        }
+
+        private void OnAnyChanged(object sender, EventArgs e)
+        {
+            if (!ready) return;
+            settings.ShowClock = chkClock.Checked;
+            settings.ShowSeconds = chkSeconds.Checked;
+            settings.ShowHint = chkHint.Checked;
+            settings.ClickThrough = chkClickThrough.Checked;
+            UpdateEnabledStates();
+            SyncAll();
+        }
+
+        private void cboScreen_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            if (!ready) return;
+            ScreenChoice choice = cboScreen.SelectedItem as ScreenChoice;
+            if (choice == null) return;
+            settings.ScreenKey = choice.Key;
+            if (curtains.Count > 0) ShowCurtain();
+        }
+
+        /// <summary>在预览图上点击选位置：把九宫格同步过来</summary>
+        private void OnPreviewPicked()
+        {
+            if (posPad.Selected != settings.ClockPos) posPad.Selected = settings.ClockPos;
+            preview.Invalidate();
+            if (!ready) return;
+            SyncAll();
+        }
+
+        /// <summary>九宫格选位置：把预览同步过来</summary>
+        private void OnPadChanged()
+        {
+            settings.ClockPos = posPad.Selected;
+            preview.Invalidate();
+            if (!ready) return;
+            SyncAll();
+        }
+
+        private void SyncAll()
+        {
+            preview.Invalidate();
+            posPad.Invalidate();
+            for (int i = 0; i < curtains.Count; i++)
+            {
+                curtains[i].ApplyColor();
+                curtains[i].ApplyAlpha();
+                curtains[i].ApplyClickThrough();
+                curtains[i].Invalidate();
+            }
+            RaisePanel();
+        }
+
+        private void RaisePanel()
+        {
+            if (curtains.Count == 0 || !IsHandleCreated) return;
+            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+        }
+
+        // ---------- 幕布 ----------
+
+        private List<Screen> SelectedScreens()
+        {
+            List<Screen> list = new List<Screen>();
+            Screen[] screens = Screen.AllScreens;
+            for (int i = 0; i < screens.Length; i++)
+            {
+                if (settings.ScreenKey == "ALL" || screens[i].DeviceName == settings.ScreenKey)
+                    list.Add(screens[i]);
+            }
+            if (list.Count == 0 && Screen.PrimaryScreen != null) list.Add(Screen.PrimaryScreen);
+            return list;
+        }
+
+        private void ShowCurtain()
+        {
+            HideCurtainForms();
+
+            List<Screen> screens = SelectedScreens();
+            for (int i = 0; i < screens.Count; i++)
+            {
+                CurtainForm f = new CurtainForm(screens[i], settings);
+                f.Show();
+                curtains.Add(f);
+            }
+
+            btnToggle.Text = "隐藏幕布";
+
+            // 幕布显示期间设置面板需要常驻最上层
+            TopMost = true;
+            RaisePanel();
+
+            // 幕布窗口的层级会在显示后若干毫秒才最终落定，用低频定时器持续把面板压在最上面
+            if (keepOnTopTimer == null)
+            {
+                keepOnTopTimer = new Timer();
+                keepOnTopTimer.Interval = 400;
+                keepOnTopTimer.Tick += delegate { RaisePanel(); };
+            }
+            keepOnTopTimer.Start();
+
+            SettingsStore.Save(settings);
+        }
+
+        private void HideCurtainForms()
+        {
+            for (int i = 0; i < curtains.Count; i++)
+            {
+                try { curtains[i].Close(); curtains[i].Dispose(); }
+                catch { }
+            }
+            curtains.Clear();
+            if (keepOnTopTimer != null) keepOnTopTimer.Stop();
+            btnToggle.Text = "显示幕布";
+            TopMost = false;
+        }
+
+        private void ToggleCurtain()
+        {
+            if (curtains.Count > 0) HideCurtainForms();
+            else ShowCurtain();
+            UpdateTrayToggleText();
+        }
+
+        private void btnToggle_Click(object sender, EventArgs e)
+        {
+            ToggleCurtain();
+        }
+
+        private void btnExit_Click(object sender, EventArgs e)
+        {
+            ExitApp();
+        }
+
+        // ---------- 托盘 ----------
+
+        private void SetupTray()
+        {
+            tray = new NotifyIcon();
+            try { tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+            catch { tray.Icon = SystemIcons.Application; }
+            tray.Text = "电脑幕布（Ctrl+Alt+B 显示 / 隐藏）";
+            tray.Visible = true;
+            tray.MouseClick += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left) ShowPanel();
+            };
+            tray.DoubleClick += delegate { ShowPanel(); };
+
+            ContextMenuStrip menu = new ContextMenuStrip();
+            menu.Items.Add("显示设置面板", null, delegate { ShowPanel(); });
+            trayToggleItem = new ToolStripMenuItem("显示幕布");
+            trayToggleItem.Click += delegate { ToggleCurtain(); };
+            menu.Items.Add(trayToggleItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("退出", null, delegate { ExitApp(); });
+            menu.Opening += delegate { UpdateTrayToggleText(); };
+            tray.ContextMenuStrip = menu;
+        }
+
+        private void UpdateTrayToggleText()
+        {
+            if (trayToggleItem != null)
+                trayToggleItem.Text = curtains.Count > 0 ? "隐藏幕布" : "显示幕布";
+        }
+
+        private void ShowPanel()
+        {
+            Show();
+            if (IsHandleCreated) Native.ShowWindow(Handle, Native.SW_RESTORE);
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Opacity = 1;
+            EnsureOnScreen();
+            Activate();
+            BringToFront();
+            if (curtains.Count > 0)
+            {
+                TopMost = true;
+                RaisePanel();
+            }
+        }
+
+        // 显示器数量/分辨率变了以后，窗口可能留在已经拔掉的那块屏的坐标上（屏幕外看不见），
+        // 这里检查面板是否还有足够大的部分落在某块屏上，没有就搬回主屏居中。
+        private void EnsureOnScreen()
+        {
+            if (!IsHandleCreated) return;
+
+            Rectangle b = Bounds;
+            Screen best = null;
+            long bestArea = 0;
+            Screen[] all = Screen.AllScreens;
+            for (int i = 0; i < all.Length; i++)
+            {
+                Rectangle inter = Rectangle.Intersect(all[i].WorkingArea, b);
+                long area = inter.Width > 0 && inter.Height > 0 ? (long)inter.Width * inter.Height : 0;
+                if (area > bestArea)
+                {
+                    bestArea = area;
+                    best = all[i];
+                }
+            }
+
+            long minArea = (long)b.Width * 100;   // 至少露出大约 100 像素高的一条，否则算看不见
+            if (best != null && bestArea >= minArea) return;
+
+            Screen dst = Screen.PrimaryScreen != null ? Screen.PrimaryScreen : (all.Length > 0 ? all[0] : null);
+            if (dst == null) return;
+            Rectangle wa = dst.WorkingArea;
+            int x = wa.Left + (wa.Width - Width) / 2;
+            int y = wa.Top + (wa.Height - Height) / 2;
+            if (x < wa.Left) x = wa.Left;
+            if (y < wa.Top) y = wa.Top;
+            Location = new Point(x, y);
+        }
+
+        private void HideToTray(bool silent)
+        {
+            SettingsStore.Save(settings);
+            Hide();
+            if (!silent && !balloonShown && tray != null)
+            {
+                balloonShown = true;
+                try
+                {
+                    tray.ShowBalloonTip(2500, "电脑幕布", "已最小化到任务栏通知区域，双击图标可重新打开。", ToolTipIcon.Info);
+                }
+                catch { }
+            }
+        }
+
+        private void ExitApp()
+        {
+            exiting = true;
+            Close();
+        }
+
+        // ---------- 生命周期 ----------
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+
+            SetupTray();
+            Activated += delegate { RaisePanel(); };
+
+            // exe 可能被移动过：已开启自启时，按当前路径刷新一次启动项
+            if (chkAutoStart.Checked) WriteAutoStart(true);
+
+            bool okToggle = Native.RegisterHotKey(Handle, HOTKEY_TOGGLE, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (uint)Keys.B);
+            bool okQuit = Native.RegisterHotKey(Handle, HOTKEY_QUIT, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (uint)Keys.Q);
+            bool okPanel = Native.RegisterHotKey(Handle, HOTKEY_PANEL, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (uint)Keys.P);
+
+            if (!okToggle || !okQuit || !okPanel)
+                lblHotkey.Text = "提示：部分快捷键被其他程序占用，可先用窗口按钮或托盘图标操作。";
+
+            try
+            {
+                Microsoft.Win32.SystemEvents.DisplaySettingsChanged += SystemEvents_DisplaySettingsChanged;
+            }
+            catch { }
+        }
+
+        private void SystemEvents_DisplaySettingsChanged(object sender, EventArgs e)
+        {
+            bool wasVisible = curtains.Count > 0;
+            RebuildScreenList();
+            if (wasVisible) ShowCurtain();
+            // 拔掉/关掉显示器后，面板可能停在已经不存在的屏幕坐标上
+            if (Visible) EnsureOnScreen();
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            if (startHidden)
+            {
+                // 开机自启：出现的一瞬间就藏进托盘，不弹面板
+                startHidden = false;
+                Hide();
+                Opacity = 1;
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            // 点右上角关闭时收进托盘继续后台运行，只有「退出」才真的结束
+            if (!exiting && e.CloseReason != CloseReason.WindowsShutDown)
+            {
+                e.Cancel = true;
+                HideToTray(false);
+                return;
+            }
+
+            SettingsStore.Save(settings);
+            HideCurtainForms();
+            if (IsHandleCreated)
+            {
+                Native.UnregisterHotKey(Handle, HOTKEY_TOGGLE);
+                Native.UnregisterHotKey(Handle, HOTKEY_QUIT);
+                Native.UnregisterHotKey(Handle, HOTKEY_PANEL);
+            }
+            try
+            {
+                Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= SystemEvents_DisplaySettingsChanged;
+            }
+            catch { }
+            if (tray != null) tray.Visible = false;
+            base.OnFormClosing(e);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            if (tray != null)
+            {
+                tray.Visible = false;
+                tray.Dispose();
+                tray = null;
+            }
+            base.OnFormClosed(e);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Native.WM_HOTKEY)
+            {
+                int id = m.WParam.ToInt32();
+                if (id == HOTKEY_TOGGLE)
+                {
+                    ToggleCurtain();
+                    return;
+                }
+                if (id == HOTKEY_QUIT)
+                {
+                    ExitApp();
+                    return;
+                }
+                if (id == HOTKEY_PANEL)
+                {
+                    ShowPanel();
+                    return;
+                }
+            }
+            base.WndProc(ref m);
+        }
+    }
+
+    internal static class Program
+    {
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            try { Native.SetProcessDPIAware(); }
+            catch { }
+
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            bool testMode = false;
+            bool startInTray = false;
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "--test", StringComparison.OrdinalIgnoreCase)) testMode = true;
+                if (string.Equals(args[i], "--startup", StringComparison.OrdinalIgnoreCase)) startInTray = true;
+            }
+
+            if (testMode)
+            {
+                // 自检：全屏幕布显示 3 秒后自动退出，用于验证绘制与时钟
+                CurtainSettings s = new CurtainSettings();
+                s.Transparency = 45;
+                s.ClickThrough = true;
+                CurtainForm f = new CurtainForm(Screen.PrimaryScreen, s);
+                Timer t = new Timer();
+                t.Interval = 3000;
+                t.Tick += delegate { t.Stop(); Application.Exit(); };
+                f.Shown += delegate { t.Start(); };
+                Application.Run(f);
+                return;
+            }
+
+            Application.Run(new ControlPanel(startInTray));
+        }
+    }
+}
