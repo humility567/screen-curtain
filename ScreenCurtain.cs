@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.IO;
+using System.Media;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -22,6 +24,7 @@ namespace ScreenCurtainTool
         public const int WM_HOTKEY = 0x0312;
         public const uint MOD_ALT = 0x0001;
         public const uint MOD_CONTROL = 0x0002;
+        public const uint MOD_SHIFT = 0x0004;
         public const uint MOD_NOREPEAT = 0x4000;
 
         public const uint SWP_NOSIZE = 0x0001;
@@ -69,6 +72,11 @@ namespace ScreenCurtainTool
         public bool ShowHint = true;
         public bool ClickThrough = true;
         public int ClockPos = 4;           // 0-8，九宫格：左上 … 右下
+
+        // 整点提醒
+        public bool ReminderOn = false;    // 每到整点弹一次提醒
+        public bool ReminderChime = false; // 提醒时放一段钢琴三音
+        public int ReminderSeconds = 7;    // 提醒停留秒数
     }
 
     /// <summary>九宫格位置换算 + 时钟绘制，幕布和预览共用同一套逻辑</summary>
@@ -540,6 +548,14 @@ namespace ScreenCurtainTool
                                 if (int.TryParse(v, out p) && p >= 0 && p <= 8) s.ClockPos = p;
                                 break;
                             }
+                        case "ReminderOn": s.ReminderOn = v == "1"; break;
+                        case "ReminderChime": s.ReminderChime = v == "1"; break;
+                        case "ReminderSeconds":
+                            {
+                                int sec;
+                                if (int.TryParse(v, out sec) && sec >= 2 && sec <= 60) s.ReminderSeconds = sec;
+                                break;
+                            }
                     }
                 }
             }
@@ -561,7 +577,10 @@ namespace ScreenCurtainTool
                     "ShowSeconds=" + (s.ShowSeconds ? "1" : "0"),
                     "ShowHint=" + (s.ShowHint ? "1" : "0"),
                     "ClickThrough=" + (s.ClickThrough ? "1" : "0"),
-                    "ClockPos=" + s.ClockPos
+                    "ClockPos=" + s.ClockPos,
+                    "ReminderOn=" + (s.ReminderOn ? "1" : "0"),
+                    "ReminderChime=" + (s.ReminderChime ? "1" : "0"),
+                    "ReminderSeconds=" + s.ReminderSeconds
                 };
                 System.IO.File.WriteAllLines(FilePath, lines, System.Text.Encoding.UTF8);
             }
@@ -576,6 +595,281 @@ namespace ScreenCurtainTool
                 return Color.FromArgb((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
             }
             catch { return fallback; }
+        }
+    }
+
+    /// <summary>整点提醒用的全屏窗口：铺纯色 + 居中超大时分，不抢焦点、不吃鼠标</summary>
+    internal class ReminderForm : Form
+    {
+        private readonly Color shade;
+        private readonly string timeText;
+
+        public ReminderForm(Screen screen, Color shade, string timeText)
+        {
+            this.shade = shade;
+            this.timeText = timeText;
+
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            Bounds = screen.Bounds;
+            TopMost = true;
+            ShowInTaskbar = false;
+            BackColor = shade;
+            Cursor = Cursors.Default;
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TRANSPARENT;
+                return cp;
+            }
+        }
+
+        /// <summary>percent 为不透明度百分比，0 全透明，100 完全不透</summary>
+        public void SetOpacityPercent(int percent)
+        {
+            if (percent < 0) percent = 0;
+            if (percent > 100) percent = 100;
+            int alpha = (int)Math.Round(255.0 * percent / 100.0);
+            Native.SetLayeredWindowAttributes(Handle, 0, (byte)alpha, Native.LWA_ALPHA);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+
+            using (SolidBrush bg = new SolidBrush(shade))
+            {
+                g.FillRectangle(bg, ClientRectangle);
+            }
+
+            bool dark = ClockRenderer.IsDark(shade);
+            float size = Math.Min(ClientSize.Height * 0.36f, ClientSize.Width * 0.155f);
+            if (size < 48f) size = 48f;
+
+            using (Font font = new Font("Consolas", size, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (StringFormat sf = new StringFormat())
+            using (SolidBrush fore = new SolidBrush(dark ? Color.White : Color.Black))
+            {
+                sf.Alignment = StringAlignment.Center;
+                sf.LineAlignment = StringAlignment.Center;
+                RectangleF area = new RectangleF(0f, 0f, ClientSize.Width, ClientSize.Height);
+                g.DrawString(timeText, font, fore, area, sf);
+            }
+        }
+    }
+
+    /// <summary>提示音：内存里合成一段钢琴三音下行（E4→C4→A3，A2 垫底），不依赖外部音频文件</summary>
+    internal static class Chime
+    {
+        private const int Rate = 44100;
+        private const double Length = 5.6;
+        private const double PeakTarget = 0.130;
+        private static SoundPlayer player;
+
+        public static void Play()
+        {
+            try
+            {
+                if (player == null)
+                {
+                    MemoryStream ms = BuildWav();
+                    player = new SoundPlayer(ms);
+                    player.Load();
+                }
+                player.Play();
+            }
+            catch { }
+        }
+
+        private static MemoryStream BuildWav()
+        {
+            int samples = (int)Math.Round(Rate * Length);
+            double[] buffer = new double[samples];
+
+            Note(buffer, 329.63, 0.00, 2.5, 1.00);  // E4
+            Note(buffer, 261.63, 0.34, 2.5, 0.95);  // C4
+            Note(buffer, 220.00, 0.68, 2.8, 0.92);  // A3
+            Note(buffer, 110.00, 0.72, 3.2, 0.55);  // A2 垫底
+
+            Echo(buffer, 0.18, 0.26);
+            Echo(buffer, 0.36, 0.15);
+            Echo(buffer, 0.55, 0.08);
+
+            double peak = 0.0;
+            for (int i = 0; i < samples; i++)
+            {
+                double v = Math.Abs(buffer[i]);
+                if (v > peak) peak = v;
+            }
+            double gain = peak > 0.0001 ? PeakTarget / peak : 0.0;
+            if (gain > 1.0) gain = 1.0;
+
+            MemoryStream ms = new MemoryStream();
+            BinaryWriter w = new BinaryWriter(ms);
+            int dataBytes = samples * 2;
+            Tag(w, "RIFF");
+            w.Write(36 + dataBytes);
+            Tag(w, "WAVE");
+            Tag(w, "fmt ");
+            w.Write(16);
+            w.Write((short)1);
+            w.Write((short)1);
+            w.Write(Rate);
+            w.Write(Rate * 2);
+            w.Write((short)2);
+            w.Write((short)16);
+            Tag(w, "data");
+            w.Write(dataBytes);
+
+            for (int i = 0; i < samples; i++)
+            {
+                double v = buffer[i] * gain;
+                if (v > 1.0) v = 1.0;
+                if (v < -1.0) v = -1.0;
+                short s = (short)Math.Round(v * 32767.0);
+                w.Write(s);
+            }
+
+            w.Flush();
+            ms.Position = 0;
+            return ms;
+        }
+
+        private static void Tag(BinaryWriter w, string fourcc)
+        {
+            w.Write(System.Text.Encoding.ASCII.GetBytes(fourcc));
+        }
+
+        private static void Note(double[] buffer, double freq, double start, double ring, double volume)
+        {
+            int begin = (int)Math.Round(start * Rate);
+            int count = (int)Math.Round(ring * Rate);
+            double[] gains = new double[] { 1.00, 0.40, 0.19, 0.10, 0.05 };
+            double[] decays = new double[] { 0.58, 1.30, 2.05, 2.85, 3.70 };
+
+            for (int h = 0; h < gains.Length; h++)
+            {
+                double f = freq * (h + 1);
+                if (f > Rate / 2.2) break;
+                double amp = volume * gains[h];
+                for (int i = 0; i < count; i++)
+                {
+                    int idx = begin + i;
+                    if (idx < 0 || idx >= buffer.Length) continue;
+                    double t = (double)i / Rate;
+                    double attack = Math.Min(1.0, t / 0.006);
+                    double env = attack * Math.Exp(-t / decays[h]);
+                    buffer[idx] += amp * env * Math.Sin(2.0 * Math.PI * f * t);
+                }
+            }
+        }
+
+        private static void Echo(double[] buffer, double delay, double amount)
+        {
+            int offset = (int)Math.Round(delay * Rate);
+            for (int i = buffer.Length - 1; i >= offset; i--)
+            {
+                buffer[i] += buffer[i - offset] * amount;
+            }
+        }
+    }
+
+    /// <summary>一次提醒的生命周期：淡入 → 停留 → 淡出，可同时覆盖多块屏</summary>
+    internal class ReminderSession
+    {
+        private const int FadeInMs = 280;
+        private const int FadeOutMs = 720;
+        private const int TargetOpacity = 88;   // 不透明度百分比
+
+        private readonly List<ReminderForm> forms = new List<ReminderForm>();
+        private readonly Timer timer;
+        private readonly int holdMs;
+        private int phase;                       // 0 淡入 / 1 停留 / 2 淡出
+        private DateTime phaseAt;
+        private bool closed;
+
+        public ReminderSession(IEnumerable<Screen> screens, Color color, string text, int holdSeconds)
+        {
+            holdMs = Math.Max(2, holdSeconds) * 1000;
+
+            foreach (Screen sc in screens)
+            {
+                ReminderForm f = new ReminderForm(sc, color, text);
+                f.Show();
+                f.SetOpacityPercent(1);
+                forms.Add(f);
+            }
+
+            phaseAt = DateTime.Now;
+            timer = new Timer();
+            timer.Interval = 30;
+            timer.Tick += Tick;
+            timer.Start();
+        }
+
+        public void RaiseTop()
+        {
+            for (int i = 0; i < forms.Count; i++)
+            {
+                try
+                {
+                    Native.SetWindowPos(forms[i].Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                        Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+                }
+                catch { }
+            }
+        }
+
+        public void Close()
+        {
+            if (closed) return;
+            closed = true;
+            try { timer.Stop(); timer.Dispose(); } catch { }
+            for (int i = 0; i < forms.Count; i++)
+            {
+                try { forms[i].Close(); forms[i].Dispose(); } catch { }
+            }
+            forms.Clear();
+        }
+
+        private void Tick(object sender, EventArgs e)
+        {
+            if (closed) return;
+            double elapsed = (DateTime.Now - phaseAt).TotalMilliseconds;
+
+            if (phase == 0)
+            {
+                double t = elapsed / FadeInMs;
+                if (t >= 1.0) { Apply(TargetOpacity); phase = 1; phaseAt = DateTime.Now; }
+                else Apply((int)Math.Round(TargetOpacity * t));
+            }
+            else if (phase == 1)
+            {
+                if (elapsed >= holdMs) { phase = 2; phaseAt = DateTime.Now; }
+            }
+            else
+            {
+                double t = elapsed / FadeOutMs;
+                if (t >= 1.0) { Close(); return; }
+                Apply((int)Math.Round(TargetOpacity * (1.0 - t)));
+            }
+        }
+
+        private void Apply(int percent)
+        {
+            for (int i = 0; i < forms.Count; i++)
+            {
+                try { forms[i].SetOpacityPercent(percent); } catch { }
+            }
         }
     }
 
@@ -618,6 +912,15 @@ namespace ScreenCurtainTool
         private CheckBox chkHint;
         private CheckBox chkClickThrough;
         private CheckBox chkAutoStart;
+        private CheckBox chkReminder;
+        private CheckBox chkChime;
+        private ComboBox cboReminderSeconds;
+        private Label lblReminderNext;
+        private Button btnReminderPreview;
+        private Timer reminderTimer;
+        private ReminderSession reminderSession;
+        private string lastReminderHour = "";
+        private string panelHotkeyText = "Ctrl+Alt+P";
         private Button btnToggle;
         private Button btnExit;
         private Timer keepOnTopTimer;
@@ -644,7 +947,7 @@ namespace ScreenCurtainTool
             BackColor = FormBg;
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96F, 96F);
-            ClientSize = new Size(460, 668);
+            ClientSize = new Size(460, 740);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -656,6 +959,11 @@ namespace ScreenCurtainTool
             BuildUi();
             LoadSettingsToUi();
             ready = true;
+
+            reminderTimer = new Timer();
+            reminderTimer.Interval = 1000;
+            reminderTimer.Tick += reminderTimer_Tick;
+            reminderTimer.Start();
         }
 
         // ---------- 构建界面 ----------
@@ -802,15 +1110,54 @@ namespace ScreenCurtainTool
             Controls.Add(cboScreen);
             tips.SetToolTip(cboScreen, "只盖一块屏或多屏全盖");
 
-            // ---- 时间 ----
-            Controls.Add(SectionLabel("时间显示", 18, 418));
-            Controls.Add(SectionLabel("时钟位置", 300, 418));
+            // ---- 整点提醒 ----
+            Controls.Add(SectionLabel("时间提醒", 18, 414));
 
-            chkClock = MakeCheck("显示时间", 18, 440, 110);
-            chkSeconds = MakeCheck("显示秒", 140, 440, 90);
-            chkHint = MakeCheck("显示快捷键提示", 18, 470, 200);
-            chkClickThrough = MakeCheck("鼠标穿透（可继续操作下层）", 18, 500, 270);
-            chkAutoStart = MakeCheck("开机自动启动（登录后在托盘运行）", 18, 530, 424);
+            lblReminderNext = new Label();
+            lblReminderNext.Text = "";
+            lblReminderNext.Location = new Point(198, 414);
+            lblReminderNext.Size = new Size(244, 20);
+            lblReminderNext.TextAlign = ContentAlignment.MiddleRight;
+            lblReminderNext.ForeColor = TextGray;
+            lblReminderNext.BackColor = Color.Transparent;
+            Controls.Add(lblReminderNext);
+
+            chkReminder = MakeCheck("整点提醒", 18, 436, 120);
+            chkChime = MakeCheck("提示音（钢琴三音）", 150, 436, 190);
+            Controls.Add(chkReminder);
+            Controls.Add(chkChime);
+            tips.SetToolTip(chkReminder, "每到整点，用当前幕布颜色铺满所选屏幕，正中显示时分，几秒后自动淡出");
+            tips.SetToolTip(chkChime, "提醒出现时放一段 5.6 秒的钢琴三音，默认关闭以免打扰");
+
+            Controls.Add(FieldLabel("提醒时长", 18, 468));
+
+            cboReminderSeconds = new ComboBox();
+            cboReminderSeconds.DropDownStyle = ComboBoxStyle.DropDownList;
+            cboReminderSeconds.FlatStyle = FlatStyle.Flat;
+            cboReminderSeconds.Location = new Point(92, 464);
+            cboReminderSeconds.Size = new Size(90, 26);
+            cboReminderSeconds.SelectedIndexChanged += cboReminderSeconds_SelectedIndexChanged;
+            Controls.Add(cboReminderSeconds);
+            tips.SetToolTip(cboReminderSeconds, "提醒停留几秒，之后自动淡出");
+
+            btnReminderPreview = new Button();
+            btnReminderPreview.Text = "预览提醒";
+            btnReminderPreview.Location = new Point(322, 464);
+            btnReminderPreview.Size = new Size(120, 28);
+            btnReminderPreview.Click += btnReminderPreview_Click;
+            StyleSecondary(btnReminderPreview);
+            Controls.Add(btnReminderPreview);
+            tips.SetToolTip(btnReminderPreview, "立刻演示一次提醒效果，方便调颜色和时长");
+
+            // ---- 时间 ----
+            Controls.Add(SectionLabel("时间显示", 18, 498));
+            Controls.Add(SectionLabel("时钟位置", 300, 498));
+
+            chkClock = MakeCheck("显示时间", 18, 520, 110);
+            chkSeconds = MakeCheck("显示秒", 140, 520, 90);
+            chkHint = MakeCheck("显示快捷键提示", 18, 550, 200);
+            chkClickThrough = MakeCheck("鼠标穿透（可继续操作下层）", 18, 580, 270);
+            chkAutoStart = MakeCheck("开机自动启动（登录后在托盘运行）", 18, 610, 424);
             chkAutoStart.CheckedChanged += chkAutoStart_CheckedChanged;
 
             Controls.Add(chkClock);
@@ -826,7 +1173,7 @@ namespace ScreenCurtainTool
             tips.SetToolTip(chkAutoStart, "写入当前用户启动项，开机登录后自动在托盘待命，不弹设置面板");
 
             posPad = new PositionPad();
-            posPad.Location = new Point(300, 440);
+            posPad.Location = new Point(300, 520);
             posPad.Size = new Size(84, 84);
             posPad.SelectedChanged += delegate { OnPadChanged(); };
             Controls.Add(posPad);
@@ -835,7 +1182,7 @@ namespace ScreenCurtainTool
             // ---- 操作 ----
             btnToggle = new Button();
             btnToggle.Text = "显示幕布";
-            btnToggle.Location = new Point(18, 566);
+            btnToggle.Location = new Point(18, 646);
             btnToggle.Size = new Size(250, 46);
             btnToggle.FlatStyle = FlatStyle.Flat;
             btnToggle.FlatAppearance.BorderSize = 0;
@@ -848,15 +1195,14 @@ namespace ScreenCurtainTool
 
             btnExit = new Button();
             btnExit.Text = "退出";
-            btnExit.Location = new Point(282, 566);
+            btnExit.Location = new Point(282, 646);
             btnExit.Size = new Size(160, 46);
             btnExit.Click += btnExit_Click;
             StyleSecondary(btnExit);
             Controls.Add(btnExit);
 
             lblHotkey = new Label();
-            lblHotkey.Text = "快捷键：Ctrl+Alt+B 幕布  ·  Ctrl+Alt+P 面板  ·  Ctrl+Alt+Q 退出";
-            lblHotkey.Location = new Point(18, 620);
+            lblHotkey.Text = "快捷键：Ctrl+Alt+B 幕布  ·  Ctrl+Alt+P 面板  ·  Ctrl+Alt+Q 退出";            lblHotkey.Location = new Point(18, 700);
             lblHotkey.Size = new Size(424, 34);
             lblHotkey.ForeColor = TextGray;
             lblHotkey.BackColor = Color.Transparent;
@@ -868,14 +1214,18 @@ namespace ScreenCurtainTool
             btnCustom.TabIndex = 1;
             tbTransparency.TabIndex = 2;
             cboScreen.TabIndex = 3;
-            chkClock.TabIndex = 4;
-            chkSeconds.TabIndex = 5;
-            chkHint.TabIndex = 6;
-            chkClickThrough.TabIndex = 7;
-            chkAutoStart.TabIndex = 8;
-            posPad.TabIndex = 9;
-            btnToggle.TabIndex = 10;
-            btnExit.TabIndex = 11;
+            chkReminder.TabIndex = 4;
+            chkChime.TabIndex = 5;
+            cboReminderSeconds.TabIndex = 6;
+            btnReminderPreview.TabIndex = 7;
+            chkClock.TabIndex = 8;
+            chkSeconds.TabIndex = 9;
+            chkHint.TabIndex = 10;
+            chkClickThrough.TabIndex = 11;
+            chkAutoStart.TabIndex = 12;
+            posPad.TabIndex = 13;
+            btnToggle.TabIndex = 14;
+            btnExit.TabIndex = 15;
         }
 
         private void LoadSettingsToUi()
@@ -892,12 +1242,30 @@ namespace ScreenCurtainTool
             chkAutoStart.Checked = IsAutoStartEnabled();
             suppressAutoStartEvent = false;
 
+            chkReminder.Checked = settings.ReminderOn;
+            chkChime.Checked = settings.ReminderChime;
+
+            cboReminderSeconds.Items.Clear();
+            int[] options = new int[] { 3, 5, 7, 10, 15, 20 };
+            for (int i = 0; i < options.Length; i++)
+            {
+                cboReminderSeconds.Items.Add(options[i] + " 秒");
+            }
+            int sel = Array.IndexOf(options, settings.ReminderSeconds);
+            if (sel < 0)
+            {
+                settings.ReminderSeconds = 7;
+                sel = Array.IndexOf(options, 7);
+            }
+            cboReminderSeconds.SelectedIndex = sel;
+
             posPad.Selected = settings.ClockPos;
             posPad.Enabled = settings.ShowClock;
 
             RebuildScreenList();
             UpdateSwatchSelection();
             UpdateEnabledStates();
+            UpdateReminderStatus();
             btnToggle.Text = "显示幕布";
             preview.Invalidate();
         }
@@ -944,6 +1312,82 @@ namespace ScreenCurtainTool
         {
             chkSeconds.Enabled = chkClock.Checked;
             posPad.Enabled = chkClock.Checked;
+            chkChime.Enabled = chkReminder.Checked;
+            cboReminderSeconds.Enabled = chkReminder.Checked;
+        }
+
+        // ---------- 整点提醒 ----------
+
+        private static DateTime NextHour(DateTime now)
+        {
+            // 整点刚过的几秒里，弹的还是这个整点
+            if (now.Minute == 0 && now.Second <= 5) return now.Date.AddHours(now.Hour);
+            return now.Date.AddHours(now.Hour + 1);
+        }
+
+        private static string LeftText(TimeSpan span)
+        {
+            if (span.TotalMinutes < 1) return "不到 1 分钟后";
+            if (span.TotalHours < 1) return ((int)Math.Round(span.TotalMinutes)) + " 分钟后";
+            return ((int)span.TotalHours + " 小时 " + span.Minutes + " 分钟后");
+        }
+
+        private void UpdateReminderStatus()
+        {
+            if (lblReminderNext == null) return;
+            if (!settings.ReminderOn)
+            {
+                lblReminderNext.Text = "提醒已关闭";
+                return;
+            }
+            DateTime next = NextHour(DateTime.Now);
+            TimeSpan left = next - DateTime.Now;
+            if (left < TimeSpan.Zero) left = TimeSpan.Zero;
+            lblReminderNext.Text = "下次 " + next.ToString("HH:mm") + " · " + LeftText(left);
+        }
+
+        private void reminderTimer_Tick(object sender, EventArgs e)
+        {
+            DateTime now = DateTime.Now;
+
+            if (settings.ReminderOn && now.Minute == 0 && now.Second <= 5)
+            {
+                string key = now.ToString("yyyyMMddHH");
+                if (key != lastReminderHour)
+                {
+                    lastReminderHour = key;
+                    ShowReminder(now.ToString("HH:mm"), settings.ReminderSeconds, settings.ReminderChime);
+                }
+            }
+
+            // 只在本面板看得见时刷新那行小字，省得白跑
+            if (Visible && lblReminderNext != null) UpdateReminderStatus();
+
+            // 幕布/面板都是置顶的，提醒窗口得一直压在它们上面
+            if (reminderSession != null) reminderSession.RaiseTop();
+        }
+
+        private void btnReminderPreview_Click(object sender, EventArgs e)
+        {
+            ShowReminder(DateTime.Now.ToString("HH:mm"), settings.ReminderSeconds, settings.ReminderChime);
+        }
+
+        private void ShowReminder(string text, int seconds, bool chime)
+        {
+            CloseReminder();
+
+            List<Screen> screens = SelectedScreens();
+            if (screens.Count == 0) screens.Add(Screen.PrimaryScreen);
+
+            reminderSession = new ReminderSession(screens, settings.CurtainColor, text, seconds);
+            if (chime) Chime.Play();
+        }
+
+        private void CloseReminder()
+        {
+            if (reminderSession == null) return;
+            try { reminderSession.Close(); } catch { }
+            reminderSession = null;
         }
 
         // ---------- 开机自启 ----------
@@ -1045,8 +1489,24 @@ namespace ScreenCurtainTool
             settings.ShowSeconds = chkSeconds.Checked;
             settings.ShowHint = chkHint.Checked;
             settings.ClickThrough = chkClickThrough.Checked;
+            settings.ReminderOn = chkReminder.Checked;
+            settings.ReminderChime = chkChime.Checked;
             UpdateEnabledStates();
             SyncAll();
+            UpdateReminderStatus();
+            SettingsStore.Save(settings);
+        }
+
+        private void cboReminderSeconds_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            if (!ready) return;
+            int[] options = new int[] { 3, 5, 7, 10, 15, 20 };
+            if (cboReminderSeconds.SelectedIndex >= 0 && cboReminderSeconds.SelectedIndex < options.Length)
+            {
+                settings.ReminderSeconds = options[cboReminderSeconds.SelectedIndex];
+            }
+            SettingsStore.Save(settings);
+            UpdateReminderStatus();
         }
 
         private void cboScreen_SelectedIndexChanged(object sender, EventArgs e)
@@ -1192,6 +1652,7 @@ namespace ScreenCurtainTool
             trayToggleItem = new ToolStripMenuItem("显示幕布");
             trayToggleItem.Click += delegate { ToggleCurtain(); };
             menu.Items.Add(trayToggleItem);
+            menu.Items.Add("预览整点提醒", null, delegate { btnReminderPreview_Click(null, EventArgs.Empty); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出", null, delegate { ExitApp(); });
             menu.Opening += delegate { UpdateTrayToggleText(); };
@@ -1289,8 +1750,9 @@ namespace ScreenCurtainTool
 
             bool okToggle = Native.RegisterHotKey(Handle, HOTKEY_TOGGLE, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (uint)Keys.B);
             bool okQuit = Native.RegisterHotKey(Handle, HOTKEY_QUIT, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (uint)Keys.Q);
-            bool okPanel = Native.RegisterHotKey(Handle, HOTKEY_PANEL, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (uint)Keys.P);
+            bool okPanel = RegisterPanelHotkey();
 
+            lblHotkey.Text = "快捷键：Ctrl+Alt+B 幕布  ·  " + panelHotkeyText + " 面板  ·  Ctrl+Alt+Q 退出";
             if (!okToggle || !okQuit || !okPanel)
                 lblHotkey.Text = "提示：部分快捷键被其他程序占用，可先用窗口按钮或托盘图标操作。";
 
@@ -1299,6 +1761,27 @@ namespace ScreenCurtainTool
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged += SystemEvents_DisplaySettingsChanged;
             }
             catch { }
+        }
+
+        // Ctrl+Alt+P 常被输入法/词典类软件占用，依次退到 Ctrl+Alt+Shift+P、Ctrl+Alt+S
+        private bool RegisterPanelHotkey()
+        {
+            if (Native.RegisterHotKey(Handle, HOTKEY_PANEL, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (uint)Keys.P))
+            {
+                panelHotkeyText = "Ctrl+Alt+P";
+                return true;
+            }
+            if (Native.RegisterHotKey(Handle, HOTKEY_PANEL, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_SHIFT | Native.MOD_NOREPEAT, (uint)Keys.P))
+            {
+                panelHotkeyText = "Ctrl+Alt+Shift+P";
+                return true;
+            }
+            if (Native.RegisterHotKey(Handle, HOTKEY_PANEL, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (uint)Keys.S))
+            {
+                panelHotkeyText = "Ctrl+Alt+S";
+                return true;
+            }
+            return false;
         }
 
         private void SystemEvents_DisplaySettingsChanged(object sender, EventArgs e)
@@ -1334,6 +1817,7 @@ namespace ScreenCurtainTool
 
             SettingsStore.Save(settings);
             HideCurtainForms();
+            CloseReminder();
             if (IsHandleCreated)
             {
                 Native.UnregisterHotKey(Handle, HOTKEY_TOGGLE);
