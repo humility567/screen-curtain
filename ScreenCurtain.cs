@@ -873,6 +873,86 @@ namespace ScreenCurtainTool
         }
     }
 
+    /// <summary>带标题、强调色条和圆角描边的分组卡片，用来把不同功能分成清晰的层</summary>
+    internal class CardPanel : Panel
+    {
+        public string Title = "";
+        public string Subtitle = "";
+        public bool ShowHeader = true;
+        public Color Accent = Color.FromArgb(0, 120, 212);
+
+        public CardPanel()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Color.White;
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (Width > 8 && Height > 8)
+            {
+                using (GraphicsPath path = RoundedRect(new Rectangle(0, 0, Width, Height), 8))
+                {
+                    Region old = Region;
+                    Region = new Region(path);
+                    if (old != null) old.Dispose();
+                }
+            }
+        }
+
+        private static GraphicsPath RoundedRect(Rectangle r, int radius)
+        {
+            int d = radius * 2;
+            GraphicsPath path = new GraphicsPath();
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+            using (GraphicsPath path = RoundedRect(new Rectangle(1, 1, Width - 2, Height - 2), 8))
+            using (Pen pen = new Pen(Color.FromArgb(225, 225, 225)))
+            {
+                e.Graphics.DrawPath(pen, path);
+            }
+
+            if (!ShowHeader) return;
+
+            using (SolidBrush accent = new SolidBrush(Accent))
+            {
+                e.Graphics.FillRectangle(accent, 16, 15, 3, 16);
+            }
+
+            using (Font titleFont = new Font("Microsoft YaHei UI", 10.5F, FontStyle.Bold, GraphicsUnit.Point))
+            using (SolidBrush titleBrush = new SolidBrush(Color.FromArgb(32, 32, 32)))
+            {
+                e.Graphics.DrawString(Title, titleFont, titleBrush, 26f, 11f);
+            }
+
+            if (Subtitle.Length > 0)
+            {
+                using (Font subFont = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point))
+                using (SolidBrush subBrush = new SolidBrush(Color.FromArgb(130, 130, 130)))
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.Alignment = StringAlignment.Far;
+                    sf.LineAlignment = StringAlignment.Near;
+                    e.Graphics.DrawString(Subtitle, subFont, subBrush,
+                        new RectangleF(140f, 16f, Width - 156f, 20f), sf);
+                }
+            }
+        }
+    }
+
     internal class ControlPanel : Form
     {
         private const int HOTKEY_TOGGLE = 0x1001;
@@ -947,7 +1027,7 @@ namespace ScreenCurtainTool
             BackColor = FormBg;
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96F, 96F);
-            ClientSize = new Size(460, 740);
+            ClientSize = new Size(760, 652);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -1020,33 +1100,41 @@ namespace ScreenCurtainTool
             tips.AutoPopDelay = 8000;
             tips.InitialDelay = 400;
 
-            // ---- 预览 ----
+            // ================= 卡片一：屏幕幕布 =================
+            CardPanel cardCurtain = new CardPanel();
+            cardCurtain.Title = "屏幕幕布";
+            cardCurtain.Subtitle = "遮屏 · 鼠标穿透 · 时钟";
+            cardCurtain.Accent = Accent;
+            cardCurtain.Location = new Point(12, 12);
+            cardCurtain.Size = new Size(480, 552);
+            Controls.Add(cardCurtain);
+
             preview = new CurtainPreview(settings);
-            preview.Location = new Point(18, 14);
-            preview.Size = new Size(424, 170);
+            preview.Location = new Point(16, 40);
+            preview.Size = new Size(448, 170);
             preview.PositionPicked += delegate { OnPreviewPicked(); };
-            Controls.Add(preview);
+            cardCurtain.Controls.Add(preview);
             tips.SetToolTip(preview, "点击预览图中任意位置，即可把时钟摆到那块区域");
 
             Label caption = new Label();
-            caption.Text = "点击预览图设置时钟位置";
-            caption.Location = new Point(18, 188);
+            caption.Text = "点击预览图，把时钟摆到对应位置";
+            caption.Location = new Point(16, 214);
             caption.AutoSize = true;
             caption.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
             caption.ForeColor = TextGray;
             caption.BackColor = Color.Transparent;
-            Controls.Add(caption);
+            cardCurtain.Controls.Add(caption);
 
             // ---- 颜色 ----
-            Controls.Add(SectionLabel("幕布颜色", 18, 214));
+            cardCurtain.Controls.Add(SectionLabel("幕布颜色", 16, 238));
 
-            int x = 18;
+            int x = 16;
             for (int i = 0; i < Presets.Length; i++)
             {
                 Color c = Presets[i];
                 Button b = new Button();
                 b.Size = new Size(32, 32);
-                b.Location = new Point(x, 238);
+                b.Location = new Point(x, 258);
                 b.FlatStyle = FlatStyle.Flat;
                 b.FlatAppearance.BorderSize = 1;
                 b.FlatAppearance.BorderColor = BorderGray;
@@ -1055,15 +1143,15 @@ namespace ScreenCurtainTool
                 b.Cursor = Cursors.Hand;
                 b.Tag = c;
                 b.Click += swatch_Click;
-                Controls.Add(b);
+                cardCurtain.Controls.Add(b);
                 swatches.Add(b);
                 x += 40;
             }
 
             Button btnCustom = new Button();
             btnCustom.Text = "自定义…";
-            btnCustom.Location = new Point(338, 238);
-            btnCustom.Size = new Size(104, 32);
+            btnCustom.Location = new Point(336, 258);
+            btnCustom.Size = new Size(112, 32);
             btnCustom.FlatStyle = FlatStyle.Flat;
             btnCustom.FlatAppearance.BorderSize = 1;
             btnCustom.FlatAppearance.BorderColor = BorderGray;
@@ -1071,20 +1159,20 @@ namespace ScreenCurtainTool
             btnCustom.ForeColor = TextDark;
             btnCustom.Cursor = Cursors.Hand;
             btnCustom.Click += btnCustom_Click;
-            Controls.Add(btnCustom);
+            cardCurtain.Controls.Add(btnCustom);
             tips.SetToolTip(btnCustom, "打开调色板，任意指定幕布颜色");
 
             // ---- 透明度 ----
-            Controls.Add(FieldLabel("透明度", 18, 288));
+            cardCurtain.Controls.Add(FieldLabel("透明度", 16, 304));
 
             lblTransparencyValue = new Label();
             lblTransparencyValue.Text = "25%";
-            lblTransparencyValue.Location = new Point(328, 288);
-            lblTransparencyValue.Size = new Size(114, 20);
+            lblTransparencyValue.Location = new Point(320, 304);
+            lblTransparencyValue.Size = new Size(128, 20);
             lblTransparencyValue.TextAlign = ContentAlignment.MiddleRight;
             lblTransparencyValue.ForeColor = TextDark;
             lblTransparencyValue.BackColor = Color.Transparent;
-            Controls.Add(lblTransparencyValue);
+            cardCurtain.Controls.Add(lblTransparencyValue);
 
             tbTransparency = new TrackBar();
             tbTransparency.Minimum = 0;
@@ -1092,98 +1180,155 @@ namespace ScreenCurtainTool
             tbTransparency.TickFrequency = 5;
             tbTransparency.SmallChange = 5;
             tbTransparency.LargeChange = 10;
-            tbTransparency.Location = new Point(14, 306);
-            tbTransparency.Size = new Size(432, 42);
+            tbTransparency.Location = new Point(12, 320);
+            tbTransparency.Size = new Size(436, 42);
             tbTransparency.ValueChanged += tbTransparency_ValueChanged;
-            Controls.Add(tbTransparency);
+            cardCurtain.Controls.Add(tbTransparency);
             tips.SetToolTip(tbTransparency, "数值越大越透明：0 完全不透，95 几乎看不见");
 
             // ---- 屏幕 ----
-            Controls.Add(FieldLabel("显示屏幕", 18, 356));
+            cardCurtain.Controls.Add(FieldLabel("显示屏幕", 16, 368));
 
             cboScreen = new ComboBox();
             cboScreen.DropDownStyle = ComboBoxStyle.DropDownList;
             cboScreen.FlatStyle = FlatStyle.Flat;
-            cboScreen.Location = new Point(18, 378);
-            cboScreen.Size = new Size(424, 30);
+            cboScreen.Location = new Point(16, 388);
+            cboScreen.Size = new Size(448, 30);
             cboScreen.SelectedIndexChanged += cboScreen_SelectedIndexChanged;
-            Controls.Add(cboScreen);
+            cardCurtain.Controls.Add(cboScreen);
             tips.SetToolTip(cboScreen, "只盖一块屏或多屏全盖");
 
-            // ---- 整点提醒 ----
-            Controls.Add(SectionLabel("时间提醒", 18, 414));
+            // ---- 时钟 ----
+            Panel lineCurtain = new Panel();
+            lineCurtain.BackColor = Color.FromArgb(236, 236, 236);
+            lineCurtain.Location = new Point(16, 430);
+            lineCurtain.Size = new Size(448, 1);
+            cardCurtain.Controls.Add(lineCurtain);
 
-            lblReminderNext = new Label();
-            lblReminderNext.Text = "";
-            lblReminderNext.Location = new Point(198, 414);
-            lblReminderNext.Size = new Size(244, 20);
-            lblReminderNext.TextAlign = ContentAlignment.MiddleRight;
-            lblReminderNext.ForeColor = TextGray;
-            lblReminderNext.BackColor = Color.Transparent;
-            Controls.Add(lblReminderNext);
+            cardCurtain.Controls.Add(SectionLabel("幕布时钟", 16, 440));
 
-            chkReminder = MakeCheck("整点提醒", 18, 436, 120);
-            chkChime = MakeCheck("提示音（钢琴三音）", 150, 436, 190);
-            Controls.Add(chkReminder);
-            Controls.Add(chkChime);
-            tips.SetToolTip(chkReminder, "每到整点，用当前幕布颜色铺满所选屏幕，正中显示时分，几秒后自动淡出");
-            tips.SetToolTip(chkChime, "提醒出现时放一段 5.6 秒的钢琴三音，默认关闭以免打扰");
+            Label padLabel = new Label();
+            padLabel.Text = "时钟位置";
+            padLabel.Location = new Point(352, 440);
+            padLabel.Size = new Size(112, 20);
+            padLabel.TextAlign = ContentAlignment.MiddleRight;
+            padLabel.ForeColor = TextGray;
+            padLabel.BackColor = Color.Transparent;
+            cardCurtain.Controls.Add(padLabel);
 
-            Controls.Add(FieldLabel("提醒时长", 18, 468));
+            chkClock = MakeCheck("显示时间", 16, 460, 110);
+            chkSeconds = MakeCheck("显示秒", 140, 460, 90);
+            chkHint = MakeCheck("显示快捷键提示", 16, 488, 220);
+            chkClickThrough = MakeCheck("鼠标穿透（可继续操作下层）", 16, 516, 320);
 
-            cboReminderSeconds = new ComboBox();
-            cboReminderSeconds.DropDownStyle = ComboBoxStyle.DropDownList;
-            cboReminderSeconds.FlatStyle = FlatStyle.Flat;
-            cboReminderSeconds.Location = new Point(92, 464);
-            cboReminderSeconds.Size = new Size(90, 26);
-            cboReminderSeconds.SelectedIndexChanged += cboReminderSeconds_SelectedIndexChanged;
-            Controls.Add(cboReminderSeconds);
-            tips.SetToolTip(cboReminderSeconds, "提醒停留几秒，之后自动淡出");
-
-            btnReminderPreview = new Button();
-            btnReminderPreview.Text = "预览提醒";
-            btnReminderPreview.Location = new Point(322, 464);
-            btnReminderPreview.Size = new Size(120, 28);
-            btnReminderPreview.Click += btnReminderPreview_Click;
-            StyleSecondary(btnReminderPreview);
-            Controls.Add(btnReminderPreview);
-            tips.SetToolTip(btnReminderPreview, "立刻演示一次提醒效果，方便调颜色和时长");
-
-            // ---- 时间 ----
-            Controls.Add(SectionLabel("时间显示", 18, 498));
-            Controls.Add(SectionLabel("时钟位置", 300, 498));
-
-            chkClock = MakeCheck("显示时间", 18, 520, 110);
-            chkSeconds = MakeCheck("显示秒", 140, 520, 90);
-            chkHint = MakeCheck("显示快捷键提示", 18, 550, 200);
-            chkClickThrough = MakeCheck("鼠标穿透（可继续操作下层）", 18, 580, 270);
-            chkAutoStart = MakeCheck("开机自动启动（登录后在托盘运行）", 18, 610, 424);
-            chkAutoStart.CheckedChanged += chkAutoStart_CheckedChanged;
-
-            Controls.Add(chkClock);
-            Controls.Add(chkSeconds);
-            Controls.Add(chkHint);
-            Controls.Add(chkClickThrough);
-            Controls.Add(chkAutoStart);
+            cardCurtain.Controls.Add(chkClock);
+            cardCurtain.Controls.Add(chkSeconds);
+            cardCurtain.Controls.Add(chkHint);
+            cardCurtain.Controls.Add(chkClickThrough);
 
             tips.SetToolTip(chkClock, "在幕布上叠加一个时钟");
             tips.SetToolTip(chkSeconds, "时分秒，不勾只显示时分");
             tips.SetToolTip(chkHint, "幕布底部那行很淡的快捷键说明，正式场合可以关掉");
             tips.SetToolTip(chkClickThrough, "开启后幕布不吃鼠标，点哪里都还是落在下面真实的窗口上");
-            tips.SetToolTip(chkAutoStart, "写入当前用户启动项，开机登录后自动在托盘待命，不弹设置面板");
 
             posPad = new PositionPad();
-            posPad.Location = new Point(300, 520);
+            posPad.Location = new Point(368, 458);
             posPad.Size = new Size(84, 84);
             posPad.SelectedChanged += delegate { OnPadChanged(); };
-            Controls.Add(posPad);
+            cardCurtain.Controls.Add(posPad);
             tips.SetToolTip(posPad, "九宫格：把时钟摆到左上 … 右下任意位置");
 
-            // ---- 操作 ----
+            // ================= 卡片二：整点时间提醒 =================
+            CardPanel cardReminder = new CardPanel();
+            cardReminder.Title = "整点时间提醒";
+            cardReminder.Subtitle = "每小时一次";
+            cardReminder.Accent = Color.FromArgb(14, 124, 102);
+            cardReminder.Location = new Point(504, 12);
+            cardReminder.Size = new Size(244, 552);
+            Controls.Add(cardReminder);
+
+            chkReminder = MakeCheck("开启整点提醒", 16, 42, 212);
+            chkReminder.Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Bold, GraphicsUnit.Point);
+            cardReminder.Controls.Add(chkReminder);
+            tips.SetToolTip(chkReminder, "每到整点，用幕布颜色铺满所选屏幕，正中显示时分，几秒后自动淡出");
+
+            lblReminderNext = new Label();
+            lblReminderNext.Text = "";
+            lblReminderNext.Location = new Point(16, 72);
+            lblReminderNext.Size = new Size(212, 40);
+            lblReminderNext.TextAlign = ContentAlignment.TopLeft;
+            lblReminderNext.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
+            lblReminderNext.ForeColor = TextGray;
+            lblReminderNext.BackColor = Color.Transparent;
+            cardReminder.Controls.Add(lblReminderNext);
+
+            Label remDesc = new Label();
+            remDesc.Text = "到点铺满所选屏幕，正中显示超大时分，几秒后自动淡出。";
+            remDesc.Location = new Point(16, 116);
+            remDesc.Size = new Size(212, 62);
+            remDesc.ForeColor = TextGray;
+            remDesc.BackColor = Color.Transparent;
+            remDesc.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
+            cardReminder.Controls.Add(remDesc);
+
+            Panel lineReminder = new Panel();
+            lineReminder.BackColor = Color.FromArgb(236, 236, 236);
+            lineReminder.Location = new Point(16, 186);
+            lineReminder.Size = new Size(212, 1);
+            cardReminder.Controls.Add(lineReminder);
+
+            cardReminder.Controls.Add(FieldLabel("提示音", 16, 198));
+
+            chkChime = MakeCheck("钢琴三音（5.6 秒）", 16, 218, 212);
+            cardReminder.Controls.Add(chkChime);
+            tips.SetToolTip(chkChime, "提醒出现时放一段钢琴三音，默认关闭以免打扰");
+
+            cardReminder.Controls.Add(FieldLabel("停留时长", 16, 254));
+
+            cboReminderSeconds = new ComboBox();
+            cboReminderSeconds.DropDownStyle = ComboBoxStyle.DropDownList;
+            cboReminderSeconds.FlatStyle = FlatStyle.Flat;
+            cboReminderSeconds.Location = new Point(16, 274);
+            cboReminderSeconds.Size = new Size(100, 26);
+            cboReminderSeconds.SelectedIndexChanged += cboReminderSeconds_SelectedIndexChanged;
+            cardReminder.Controls.Add(cboReminderSeconds);
+            tips.SetToolTip(cboReminderSeconds, "提醒停留几秒，之后自动淡出");
+
+            btnReminderPreview = new Button();
+            btnReminderPreview.Text = "预览提醒效果";
+            btnReminderPreview.Location = new Point(16, 310);
+            btnReminderPreview.Size = new Size(212, 32);
+            btnReminderPreview.Click += btnReminderPreview_Click;
+            StyleSecondary(btnReminderPreview);
+            cardReminder.Controls.Add(btnReminderPreview);
+            tips.SetToolTip(btnReminderPreview, "立刻演示一次提醒效果，方便调颜色和时长");
+
+            CardPanel infoBox = new CardPanel();
+            infoBox.ShowHeader = false;
+            infoBox.BackColor = Color.FromArgb(246, 250, 249);
+            infoBox.Location = new Point(16, 362);
+            infoBox.Size = new Size(212, 172);
+            cardReminder.Controls.Add(infoBox);
+
+            Label infoText = new Label();
+            infoText.Text = "提醒出现时\n\n· 全屏超大时分\n· 几秒后自动淡出\n· 鼠标键盘照常使用\n· 浓度固定 88%";
+            infoText.Location = new Point(12, 10);
+            infoText.Size = new Size(188, 152);
+            infoText.ForeColor = Color.FromArgb(88, 88, 88);
+            infoText.BackColor = Color.Transparent;
+            infoText.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
+            infoBox.Controls.Add(infoText);
+
+            // ================= 底部：程序级操作 =================
+            chkAutoStart = MakeCheck("开机自动启动（登录后在托盘运行）", 12, 576, 340);
+            chkAutoStart.CheckedChanged += chkAutoStart_CheckedChanged;
+            Controls.Add(chkAutoStart);
+            tips.SetToolTip(chkAutoStart, "写入当前用户启动项，开机登录后自动在托盘待命，不弹设置面板");
+
             btnToggle = new Button();
             btnToggle.Text = "显示幕布";
-            btnToggle.Location = new Point(18, 646);
-            btnToggle.Size = new Size(250, 46);
+            btnToggle.Location = new Point(400, 568);
+            btnToggle.Size = new Size(220, 44);
             btnToggle.FlatStyle = FlatStyle.Flat;
             btnToggle.FlatAppearance.BorderSize = 0;
             btnToggle.BackColor = Accent;
@@ -1195,37 +1340,38 @@ namespace ScreenCurtainTool
 
             btnExit = new Button();
             btnExit.Text = "退出";
-            btnExit.Location = new Point(282, 646);
-            btnExit.Size = new Size(160, 46);
+            btnExit.Location = new Point(628, 568);
+            btnExit.Size = new Size(120, 44);
             btnExit.Click += btnExit_Click;
             StyleSecondary(btnExit);
             Controls.Add(btnExit);
 
             lblHotkey = new Label();
-            lblHotkey.Text = "快捷键：Ctrl+Alt+B 幕布  ·  Ctrl+Alt+P 面板  ·  Ctrl+Alt+Q 退出";            lblHotkey.Location = new Point(18, 700);
-            lblHotkey.Size = new Size(424, 34);
+            lblHotkey.Text = "快捷键：Ctrl+Alt+B 幕布  ·  Ctrl+Alt+P 面板  ·  Ctrl+Alt+Q 退出";
+            lblHotkey.Location = new Point(12, 620);
+            lblHotkey.Size = new Size(736, 24);
             lblHotkey.ForeColor = TextGray;
             lblHotkey.BackColor = Color.Transparent;
             lblHotkey.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
             Controls.Add(lblHotkey);
 
-            // Tab 顺序：从上到下走
+            // Tab 顺序：先幕布，再提醒，最后程序操作
             preview.TabIndex = 0;
             btnCustom.TabIndex = 1;
             tbTransparency.TabIndex = 2;
             cboScreen.TabIndex = 3;
-            chkReminder.TabIndex = 4;
-            chkChime.TabIndex = 5;
-            cboReminderSeconds.TabIndex = 6;
-            btnReminderPreview.TabIndex = 7;
-            chkClock.TabIndex = 8;
-            chkSeconds.TabIndex = 9;
-            chkHint.TabIndex = 10;
-            chkClickThrough.TabIndex = 11;
+            chkClock.TabIndex = 4;
+            chkSeconds.TabIndex = 5;
+            chkHint.TabIndex = 6;
+            chkClickThrough.TabIndex = 7;
+            chkReminder.TabIndex = 8;
+            chkChime.TabIndex = 9;
+            cboReminderSeconds.TabIndex = 10;
+            btnReminderPreview.TabIndex = 11;
             chkAutoStart.TabIndex = 12;
-            posPad.TabIndex = 13;
-            btnToggle.TabIndex = 14;
-            btnExit.TabIndex = 15;
+            btnToggle.TabIndex = 13;
+            btnExit.TabIndex = 14;
+            posPad.TabIndex = 15;
         }
 
         private void LoadSettingsToUi()
@@ -1338,12 +1484,14 @@ namespace ScreenCurtainTool
             if (!settings.ReminderOn)
             {
                 lblReminderNext.Text = "提醒已关闭";
+                lblReminderNext.ForeColor = TextGray;
                 return;
             }
             DateTime next = NextHour(DateTime.Now);
             TimeSpan left = next - DateTime.Now;
             if (left < TimeSpan.Zero) left = TimeSpan.Zero;
             lblReminderNext.Text = "下次 " + next.ToString("HH:mm") + " · " + LeftText(left);
+            lblReminderNext.ForeColor = Color.FromArgb(14, 124, 102);
         }
 
         private void reminderTimer_Tick(object sender, EventArgs e)
