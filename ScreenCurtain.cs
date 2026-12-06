@@ -1028,11 +1028,12 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.8.1";
+        private const string AppVersion = "1.8.2";
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
         private readonly List<Button> swatches = new List<Button>();
+        private readonly List<Button> reminderSwatches = new List<Button>();
 
         private CurtainPreview preview;
         private PositionPad posPad;
@@ -1052,8 +1053,7 @@ namespace ScreenCurtainTool
         private ComboBox cboReminderScreen;
         private TrackBar tbReminderOpacity;
         private Label lblReminderOpacityValue;
-        private Panel pnlReminderColor;
-        private Button btnReminderColor;
+        private Button btnReminderCustom;
         private Label lblReminderInfo;
         private Label lblReminderNext;
         private Button btnReminderPreview;
@@ -1330,81 +1330,48 @@ namespace ScreenCurtainTool
             lblReminderNext.BackColor = Color.Transparent;
             statusBox.Controls.Add(lblReminderNext);
 
-            Label remDesc = new Label();
-            remDesc.Text = "到点铺满「提醒屏幕」选中的屏幕，正中显示超大时分，出现后匀速淡出。";
-            remDesc.Location = new Point(16, 108);
-            remDesc.Size = new Size(330, 34);
-            remDesc.ForeColor = TextGray;
-            remDesc.BackColor = Color.Transparent;
-            remDesc.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
-            cardReminder.Controls.Add(remDesc);
-
             Panel lineReminder = new Panel();
             lineReminder.BackColor = Color.FromArgb(236, 236, 236);
-            lineReminder.Location = new Point(16, 154);
+            lineReminder.Location = new Point(16, 112);
             lineReminder.Size = new Size(330, 1);
             cardReminder.Controls.Add(lineReminder);
 
-            cardReminder.Controls.Add(SectionLabel("提醒设置", 16, 164));
+            cardReminder.Controls.Add(SectionLabel("提醒设置", 16, 122));
 
-            cardReminder.Controls.Add(FieldLabel("提醒屏幕", 16, 188));
+            cardReminder.Controls.Add(FieldLabel("提醒屏幕", 16, 146));
 
             cboReminderScreen = new ComboBox();
             cboReminderScreen.DropDownStyle = ComboBoxStyle.DropDownList;
             cboReminderScreen.FlatStyle = FlatStyle.Flat;
-            cboReminderScreen.Location = new Point(16, 208);
-            cboReminderScreen.Size = new Size(190, 26);
+            cboReminderScreen.Location = new Point(16, 166);
+            cboReminderScreen.Size = new Size(330, 30);
             cboReminderScreen.SelectedIndexChanged += cboReminderScreen_SelectedIndexChanged;
             cardReminder.Controls.Add(cboReminderScreen);
             tips.SetToolTip(cboReminderScreen, "整点提醒显示在哪块屏；和左边幕布的「显示屏幕」各管各的，可只提醒副屏");
 
-            cardReminder.Controls.Add(FieldLabel("显示时长", 222, 188));
+            cardReminder.Controls.Add(FieldLabel("显示时长", 16, 204));
 
             cboReminderSeconds = new ComboBox();
             cboReminderSeconds.DropDownStyle = ComboBoxStyle.DropDownList;
             cboReminderSeconds.FlatStyle = FlatStyle.Flat;
-            cboReminderSeconds.Location = new Point(222, 208);
-            cboReminderSeconds.Size = new Size(108, 26);
+            cboReminderSeconds.Location = new Point(16, 224);
+            cboReminderSeconds.Size = new Size(330, 30);
             cboReminderSeconds.SelectedIndexChanged += cboReminderSeconds_SelectedIndexChanged;
             cardReminder.Controls.Add(cboReminderSeconds);
             tips.SetToolTip(cboReminderSeconds, "从出现到完全消失的总时长，整段时间用同一个速度淡出");
 
-            cardReminder.Controls.Add(SectionLabel("提醒外观", 16, 248));
+            cardReminder.Controls.Add(SectionLabel("提醒外观", 16, 264));
 
-            cardReminder.Controls.Add(FieldLabel("幕布浓度", 16, 272));
+            cardReminder.Controls.Add(FieldLabel("幕布浓度", 16, 288));
 
             lblReminderOpacityValue = new Label();
             lblReminderOpacityValue.Text = "88%";
-            lblReminderOpacityValue.Location = new Point(150, 272);
-            lblReminderOpacityValue.Size = new Size(44, 20);
+            lblReminderOpacityValue.Location = new Point(270, 288);
+            lblReminderOpacityValue.Size = new Size(60, 20);
             lblReminderOpacityValue.TextAlign = ContentAlignment.MiddleRight;
             lblReminderOpacityValue.ForeColor = Color.FromArgb(70, 70, 70);
             lblReminderOpacityValue.BackColor = Color.Transparent;
             cardReminder.Controls.Add(lblReminderOpacityValue);
-
-            cardReminder.Controls.Add(FieldLabel("提醒色", 214, 272));
-
-            pnlReminderColor = new Panel();
-            pnlReminderColor.Location = new Point(214, 292);
-            pnlReminderColor.Size = new Size(24, 26);
-            pnlReminderColor.BorderStyle = BorderStyle.FixedSingle;
-            pnlReminderColor.Cursor = Cursors.Hand;
-            pnlReminderColor.Click += btnReminderColor_Click;
-            cardReminder.Controls.Add(pnlReminderColor);
-            tips.SetToolTip(pnlReminderColor, "整点提醒自己的幕布颜色，和左边屏幕幕布的颜色分开；点击选择");
-
-            btnReminderColor = new Button();
-            btnReminderColor.Text = "选择…";
-            btnReminderColor.Location = new Point(242, 292);
-            btnReminderColor.Size = new Size(88, 26);
-            btnReminderColor.FlatStyle = FlatStyle.Flat;
-            btnReminderColor.UseVisualStyleBackColor = false;
-            btnReminderColor.FlatAppearance.BorderSize = 1;
-            btnReminderColor.FlatAppearance.BorderColor = BorderGray;
-            btnReminderColor.Cursor = Cursors.Hand;
-            btnReminderColor.Click += btnReminderColor_Click;
-            cardReminder.Controls.Add(btnReminderColor);
-            tips.SetToolTip(btnReminderColor, "整点提醒自己的幕布颜色，和左边屏幕幕布的颜色分开；点击选择");
 
             tbReminderOpacity = new TrackBar();
             tbReminderOpacity.Minimum = 10;
@@ -1412,21 +1379,60 @@ namespace ScreenCurtainTool
             tbReminderOpacity.TickStyle = TickStyle.None;
             tbReminderOpacity.SmallChange = 5;
             tbReminderOpacity.LargeChange = 10;
-            tbReminderOpacity.Location = new Point(12, 292);
-            tbReminderOpacity.Size = new Size(184, 32);
+            tbReminderOpacity.Location = new Point(12, 306);
+            tbReminderOpacity.Size = new Size(336, 36);
             tbReminderOpacity.ValueChanged += tbReminderOpacity_ValueChanged;
             cardReminder.Controls.Add(tbReminderOpacity);
             tips.SetToolTip(tbReminderOpacity, "提醒幕布的浓度：10% 几乎透明，100% 完全不透；与左边屏幕幕布的透明度各管各的");
 
-            cardReminder.Controls.Add(FieldLabel("提示音", 16, 344));
+            cardReminder.Controls.Add(FieldLabel("提醒色", 16, 350));
 
-            chkChime = MakeCheck("钢琴三音（5.6 秒）", 76, 338, 254);
+            int rx = 16;
+            for (int i = 0; i < Presets.Length; i++)
+            {
+                Color c = Presets[i];
+                Button b = new Button();
+                b.Size = new Size(26, 26);
+                b.Location = new Point(rx, 370);
+                b.FlatStyle = FlatStyle.Flat;
+                b.FlatAppearance.BorderSize = 1;
+                b.FlatAppearance.BorderColor = BorderGray;
+                b.BackColor = c;
+                b.TabStop = false;
+                b.Cursor = Cursors.Hand;
+                b.Tag = c;
+                b.Click += reminderSwatch_Click;
+                cardReminder.Controls.Add(b);
+                reminderSwatches.Add(b);
+                tips.SetToolTip(b, "整点提醒自己的幕布颜色，和左边屏幕幕布的颜色分开");
+                rx += 31;
+            }
+
+            btnReminderCustom = new Button();
+            btnReminderCustom.Text = "自定义…";
+            btnReminderCustom.Location = new Point(265, 370);
+            btnReminderCustom.Size = new Size(65, 26);
+            btnReminderCustom.FlatStyle = FlatStyle.Flat;
+            btnReminderCustom.UseVisualStyleBackColor = false;
+            btnReminderCustom.FlatAppearance.BorderSize = 1;
+            btnReminderCustom.FlatAppearance.BorderColor = BorderGray;
+            btnReminderCustom.BackColor = Color.FromArgb(252, 252, 252);
+            btnReminderCustom.ForeColor = TextDark;
+            btnReminderCustom.Cursor = Cursors.Hand;
+            btnReminderCustom.Click += btnReminderCustom_Click;
+            btnReminderCustom.TabIndex = 12;
+            cardReminder.Controls.Add(btnReminderCustom);
+            tips.SetToolTip(btnReminderCustom, "打开调色板，任意指定提醒幕布的颜色");
+
+            cardReminder.Controls.Add(FieldLabel("提示音", 16, 404));
+
+            chkChime = MakeCheck("钢琴三音（5.6 秒）", 76, 398, 254);
             cardReminder.Controls.Add(chkChime);
             tips.SetToolTip(chkChime, "提醒出现时放一段钢琴三音，默认关闭以免打扰");
 
             btnReminderPreview = new Button();
             btnReminderPreview.Text = "预览提醒效果";
-            btnReminderPreview.Location = new Point(16, 378);
+            btnReminderPreview.Location = new Point(16, 434);
             btnReminderPreview.Size = new Size(330, 34);
             btnReminderPreview.Click += btnReminderPreview_Click;
             StyleSecondary(btnReminderPreview);
@@ -1439,14 +1445,14 @@ namespace ScreenCurtainTool
             CardPanel infoBox = new CardPanel();
             infoBox.ShowHeader = false;
             infoBox.BackColor = Color.FromArgb(246, 250, 249);
-            infoBox.Location = new Point(16, 420);
-            infoBox.Size = new Size(330, 124);
+            infoBox.Location = new Point(16, 478);
+            infoBox.Size = new Size(330, 60);
             cardReminder.Controls.Add(infoBox);
 
             lblReminderInfo = new Label();
             lblReminderInfo.Text = "";
-            lblReminderInfo.Location = new Point(12, 8);
-            lblReminderInfo.Size = new Size(306, 108);
+            lblReminderInfo.Location = new Point(12, 6);
+            lblReminderInfo.Size = new Size(306, 48);
             lblReminderInfo.ForeColor = Color.FromArgb(88, 88, 88);
             lblReminderInfo.BackColor = Color.Transparent;
             lblReminderInfo.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
@@ -1524,7 +1530,6 @@ namespace ScreenCurtainTool
             chkChime.TabIndex = 9;
             cboReminderScreen.TabIndex = 10;
             cboReminderSeconds.TabIndex = 11;
-            btnReminderColor.TabIndex = 12;
             btnReminderPreview.TabIndex = 13;
             chkAutoStart.TabIndex = 14;
             posPad.TabIndex = 15;
@@ -1571,7 +1576,7 @@ namespace ScreenCurtainTool
 
             tbReminderOpacity.Value = Math.Max(tbReminderOpacity.Minimum, Math.Min(tbReminderOpacity.Maximum, settings.ReminderOpacity));
             lblReminderOpacityValue.Text = settings.ReminderOpacity + "%";
-            UpdateReminderColorButton();
+            UpdateReminderSwatchSelection();
             UpdateReminderInfo();
 
             posPad.Selected = settings.ClockPos;
@@ -1850,27 +1855,49 @@ namespace ScreenCurtainTool
             SettingsStore.Save(settings);
         }
 
-        private void btnReminderColor_Click(object sender, EventArgs e)
+        private void reminderSwatch_Click(object sender, EventArgs e)
+        {
+            Button b = sender as Button;
+            if (b == null) return;
+            SetReminderColor((Color)b.Tag);
+        }
+
+        private void btnReminderCustom_Click(object sender, EventArgs e)
         {
             using (ColorDialog dlg = new ColorDialog())
             {
                 dlg.FullOpen = true;
                 dlg.Color = settings.ReminderColor.IsEmpty ? settings.CurtainColor : settings.ReminderColor;
-                if (dlg.ShowDialog(this) != DialogResult.OK) return;
-
-                settings.ReminderColor = dlg.Color;
-                UpdateReminderColorButton();
-                SettingsStore.Save(settings);
-                UpdateReminderInfo();
+                if (dlg.ShowDialog(this) == DialogResult.OK) SetReminderColor(dlg.Color);
             }
         }
 
-        private void UpdateReminderColorButton()
+        private void SetReminderColor(Color c)
         {
-            if (pnlReminderColor == null) return;
-            Color c = settings.ReminderColor.IsEmpty ? settings.CurtainColor : settings.ReminderColor;
-            pnlReminderColor.BackColor = c;
-            btnReminderColor.Text = "选择…";
+            settings.ReminderColor = c;
+            UpdateReminderSwatchSelection();
+            SettingsStore.Save(settings);
+            UpdateReminderInfo();
+        }
+
+        private void UpdateReminderSwatchSelection()
+        {
+            Color current = settings.ReminderColor.IsEmpty ? settings.CurtainColor : settings.ReminderColor;
+            bool customSelected = true;
+            for (int i = 0; i < reminderSwatches.Count; i++)
+            {
+                Button b = reminderSwatches[i];
+                Color c = (Color)b.Tag;
+                bool selected = (c.ToArgb() == current.ToArgb());
+                if (selected) customSelected = false;
+                b.FlatAppearance.BorderSize = selected ? 3 : 1;
+                b.FlatAppearance.BorderColor = selected ? Accent : BorderGray;
+            }
+            if (btnReminderCustom != null)
+            {
+                btnReminderCustom.FlatAppearance.BorderSize = customSelected ? 3 : 1;
+                btnReminderCustom.FlatAppearance.BorderColor = customSelected ? Accent : BorderGray;
+            }
         }
 
         private void UpdateReminderInfo()
@@ -1879,8 +1906,9 @@ namespace ScreenCurtainTool
             string screenText = "全部显示器";
             if (cboReminderScreen != null && cboReminderScreen.SelectedItem != null)
                 screenText = ((ScreenChoice)cboReminderScreen.SelectedItem).Text;
-            lblReminderInfo.Text = "提醒出现时\n\n· 屏幕 " + screenText + "\n· 全屏超大时分\n· 出现后匀速淡出\n· 鼠标键盘照常使用\n· 浓度 " +
-                (tbReminderOpacity == null ? settings.ReminderOpacity : tbReminderOpacity.Value) + "%";
+            lblReminderInfo.Text = "到点铺满所选屏幕，正中显示超大时分，出现后匀速淡出。\r\n" +
+                "屏幕 " + screenText + " · 浓度 " +
+                (tbReminderOpacity == null ? settings.ReminderOpacity : tbReminderOpacity.Value) + "% · 鼠标键盘照常使用";
         }
 
         private void OnAnyChanged(object sender, EventArgs e)
@@ -1971,7 +1999,7 @@ namespace ScreenCurtainTool
         {
             preview.Invalidate();
             posPad.Invalidate();
-            UpdateReminderColorButton();
+            UpdateReminderSwatchSelection();
             for (int i = 0; i < curtains.Count; i++)
             {
                 curtains[i].ApplyColor();
