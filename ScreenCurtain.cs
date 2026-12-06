@@ -70,6 +70,7 @@ namespace ScreenCurtainTool
         public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
 
         public const int SW_RESTORE = 9;
+        public const int SW_HIDE = 0;
 
         [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
@@ -931,6 +932,9 @@ namespace ScreenCurtainTool
         private readonly Timer timer;
         private readonly DateTime startedAt;
         private bool closed;
+        private Timer cleanupTimer;
+
+        public DateTime ClosedAt { get; private set; }
 
         public ReminderSession(IEnumerable<Screen> screens, Color color, string text, int seconds, int opacity, int timeScale, bool showSeconds)
         {
@@ -943,6 +947,7 @@ namespace ScreenCurtainTool
             foreach (Screen sc in screens)
             {
                 ReminderForm f = new ReminderForm(sc, color, text, timeScale);
+                f.SetOpacityAlpha(0);   // 先把句柄建好并压到全透明，避免 Show 的第一帧闪满色
                 f.Show();
                 f.SetOpacityAlpha(startAlpha);   // 不做淡入，直接满浓度出现
                 forms.Add(f);
@@ -974,7 +979,55 @@ namespace ScreenCurtainTool
         {
             if (closed) return;
             closed = true;
+            ClosedAt = DateTime.Now;
             try { timer.Stop(); timer.Dispose(); } catch { }
+            StopCleanupTimer();
+            HideForms();
+            DisposeForms();
+        }
+
+        /// <summary>淡出到 0 后先隐藏，留一帧给 DWM 提交透明状态，再销毁窗口；避免关窗瞬间闪一下</summary>
+        private void FinishFadeOut()
+        {
+            if (closed) return;
+            closed = true;
+            ClosedAt = DateTime.Now;
+            try { timer.Stop(); timer.Dispose(); } catch { }
+            HideForms();
+            if (cleanupTimer == null)
+            {
+                cleanupTimer = new Timer();
+                cleanupTimer.Interval = 80;
+                cleanupTimer.Tick += delegate
+                {
+                    StopCleanupTimer();
+                    DisposeForms();
+                };
+            }
+            cleanupTimer.Start();
+        }
+
+        private void StopCleanupTimer()
+        {
+            if (cleanupTimer == null) return;
+            try { cleanupTimer.Stop(); cleanupTimer.Dispose(); } catch { }
+            cleanupTimer = null;
+        }
+
+        private void HideForms()
+        {
+            for (int i = 0; i < forms.Count; i++)
+            {
+                try
+                {
+                    if (forms[i].IsHandleCreated) Native.ShowWindow(forms[i].Handle, Native.SW_HIDE);
+                }
+                catch { }
+            }
+        }
+
+        private void DisposeForms()
+        {
             for (int i = 0; i < forms.Count; i++)
             {
                 try { forms[i].Close(); forms[i].Dispose(); } catch { }
@@ -986,7 +1039,7 @@ namespace ScreenCurtainTool
         {
             if (closed) return;
             double t = (DateTime.Now - startedAt).TotalMilliseconds / durationMs;
-            if (t >= 1.0) { ApplyAlpha(0); Close(); return; }
+            if (t >= 1.0) { ApplyAlpha(0); FinishFadeOut(); return; }
 
             if (showSeconds)
             {
@@ -1124,7 +1177,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.8.11";
+        private const string AppVersion = "1.8.12";
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
@@ -2285,8 +2338,13 @@ namespace ScreenCurtainTool
             // 下拉展开时不要再抬面板，避免把下拉列表顶掉/闪一下
             if (AnyComboDroppedDown()) return;
 
-            // 整点提醒显示期间，面板不要压到提醒窗口上面，也不要反复 relayer 造成闪烁
-            if (reminderSession != null && !reminderSession.IsClosed) return;
+            // 整点提醒显示期间，面板不要压到提醒窗口上面，也不要反复 relayer 造成闪烁。
+            // 提醒刚隐藏后的 300ms 内也先不要抬面板，给桌面合成留一个稳定间隔。
+            if (reminderSession != null)
+            {
+                if (!reminderSession.IsClosed) return;
+                if ((DateTime.Now - reminderSession.ClosedAt).TotalMilliseconds < 300) return;
+            }
 
             Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
@@ -2761,6 +2819,7 @@ namespace ScreenCurtainTool
         }
     }
 }
+
 
 
 
