@@ -88,6 +88,7 @@ namespace ScreenCurtainTool
         public bool ReminderChime = false; // 提醒时放一段钢琴三音
         public int ReminderSeconds = 7;    // 提醒从出现到完全消失的秒数（全程匀速淡出）
         public int ReminderOpacity = 88;   // 提醒幕布浓度，10 - 100，越大越不透明
+        public string ReminderScreenKey = ""; // "ALL" 或显示器设备名；空 = 跟随幕布的显示屏幕
     }
 
     /// <summary>九宫格位置换算 + 时钟绘制，幕布和预览共用同一套逻辑</summary>
@@ -572,6 +573,7 @@ namespace ScreenCurtainTool
                             }
                         case "ReminderOn": s.ReminderOn = v == "1"; break;
                         case "ReminderChime": s.ReminderChime = v == "1"; break;
+                        case "ReminderScreen": if (v.Length > 0) s.ReminderScreenKey = v; break;
                         case "ReminderSeconds":
                             {
                                 int sec;
@@ -586,6 +588,8 @@ namespace ScreenCurtainTool
                             }
                     }
                 }
+                // 老配置没有 ReminderScreen：默认跟随幕布的显示屏幕，保持原有行为
+                if (string.IsNullOrEmpty(s.ReminderScreenKey)) s.ReminderScreenKey = s.ScreenKey;
             }
             catch { }
         }
@@ -608,6 +612,7 @@ namespace ScreenCurtainTool
                     "ClockPos=" + s.ClockPos,
                     "ReminderOn=" + (s.ReminderOn ? "1" : "0"),
                     "ReminderChime=" + (s.ReminderChime ? "1" : "0"),
+                    "ReminderScreen=" + s.ReminderScreenKey,
                     "ReminderSeconds=" + s.ReminderSeconds,
                     "ReminderOpacity=" + s.ReminderOpacity
                 };
@@ -1002,7 +1007,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.6.2";
+        private const string AppVersion = "1.7.0";
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
@@ -1023,6 +1028,7 @@ namespace ScreenCurtainTool
         private CheckBox chkReminder;
         private CheckBox chkChime;
         private ComboBox cboReminderSeconds;
+        private ComboBox cboReminderScreen;
         private TrackBar tbReminderOpacity;
         private Label lblReminderOpacityValue;
         private Label lblReminderInfo;
@@ -1041,6 +1047,7 @@ namespace ScreenCurtainTool
         private bool startHidden;
         private bool suppressAutoStartEvent;
         private bool suppressCurtainCheck;
+        private bool suppressScreenEvents;
 
         public ControlPanel() : this(false)
         {
@@ -1270,7 +1277,7 @@ namespace ScreenCurtainTool
             // ================= 卡片二：整点时间提醒 =================
             CardPanel cardReminder = new CardPanel();
             cardReminder.Title = "整点时间提醒";
-            cardReminder.Subtitle = "整点全屏 · 出现后匀速淡出";
+            cardReminder.Subtitle = "独立选屏 · 出现后匀速淡出";
             cardReminder.Accent = Color.FromArgb(14, 124, 102);
             cardReminder.Location = new Point(386, 12);
             cardReminder.Size = new Size(362, 556);
@@ -1279,7 +1286,7 @@ namespace ScreenCurtainTool
             chkReminder = MakeCheck("开启整点提醒", 16, 42, 330);
             chkReminder.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold, GraphicsUnit.Point);
             cardReminder.Controls.Add(chkReminder);
-            tips.SetToolTip(chkReminder, "每到整点，用幕布颜色铺满所选屏幕，正中显示时分，出现后匀速淡出");
+            tips.SetToolTip(chkReminder, "每到整点，用幕布颜色铺满「提醒屏幕」选中的屏幕，正中显示时分，出现后匀速淡出");
 
             lblReminderNext = new Label();
             lblReminderNext.Text = "";
@@ -1292,7 +1299,7 @@ namespace ScreenCurtainTool
             cardReminder.Controls.Add(lblReminderNext);
 
             Label remDesc = new Label();
-            remDesc.Text = "到点铺满所选屏幕，正中显示超大时分，出现后匀速淡出。";
+            remDesc.Text = "到点铺满「提醒屏幕」选中的屏幕，正中显示超大时分，出现后匀速淡出。";
             remDesc.Location = new Point(16, 112);
             remDesc.Size = new Size(330, 50);
             remDesc.ForeColor = TextGray;
@@ -1312,13 +1319,24 @@ namespace ScreenCurtainTool
             cardReminder.Controls.Add(chkChime);
             tips.SetToolTip(chkChime, "提醒出现时放一段钢琴三音，默认关闭以免打扰");
 
-            cardReminder.Controls.Add(FieldLabel("显示时长", 16, 246));
+            cardReminder.Controls.Add(FieldLabel("提醒屏幕", 16, 246));
+
+            cboReminderScreen = new ComboBox();
+            cboReminderScreen.DropDownStyle = ComboBoxStyle.DropDownList;
+            cboReminderScreen.FlatStyle = FlatStyle.Flat;
+            cboReminderScreen.Location = new Point(16, 266);
+            cboReminderScreen.Size = new Size(200, 26);
+            cboReminderScreen.SelectedIndexChanged += cboReminderScreen_SelectedIndexChanged;
+            cardReminder.Controls.Add(cboReminderScreen);
+            tips.SetToolTip(cboReminderScreen, "整点提醒显示在哪块屏；和左边幕布的「显示屏幕」各管各的，可只提醒副屏");
+
+            cardReminder.Controls.Add(FieldLabel("显示时长", 222, 246));
 
             cboReminderSeconds = new ComboBox();
             cboReminderSeconds.DropDownStyle = ComboBoxStyle.DropDownList;
             cboReminderSeconds.FlatStyle = FlatStyle.Flat;
-            cboReminderSeconds.Location = new Point(16, 266);
-            cboReminderSeconds.Size = new Size(100, 26);
+            cboReminderSeconds.Location = new Point(222, 266);
+            cboReminderSeconds.Size = new Size(108, 26);
             cboReminderSeconds.SelectedIndexChanged += cboReminderSeconds_SelectedIndexChanged;
             cardReminder.Controls.Add(cboReminderSeconds);
             tips.SetToolTip(cboReminderSeconds, "从出现到完全消失的总时长，整段时间用同一个速度淡出");
@@ -1441,10 +1459,11 @@ namespace ScreenCurtainTool
             chkClickThrough.TabIndex = 7;
             chkReminder.TabIndex = 8;
             chkChime.TabIndex = 9;
-            cboReminderSeconds.TabIndex = 10;
-            btnReminderPreview.TabIndex = 11;
-            chkAutoStart.TabIndex = 12;
-            posPad.TabIndex = 13;
+            cboReminderScreen.TabIndex = 10;
+            cboReminderSeconds.TabIndex = 11;
+            btnReminderPreview.TabIndex = 12;
+            chkAutoStart.TabIndex = 13;
+            posPad.TabIndex = 14;
 
             // 两张卡片的首行开关统一字重，避免 DPI 缩放后一边粗一边细
             chkCurtainOn.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold, GraphicsUnit.Point);
@@ -1502,28 +1521,51 @@ namespace ScreenCurtainTool
 
         private void RebuildScreenList()
         {
-            cboScreen.Items.Clear();
-            cboScreen.Items.Add(new ScreenChoice("ALL", "全部显示器（" + Screen.AllScreens.Length + " 台）"));
-
-            Screen[] screens = Screen.AllScreens;
-            for (int i = 0; i < screens.Length; i++)
+            suppressScreenEvents = true;
+            try
             {
-                Rectangle b = screens[i].Bounds;
-                string text = string.Format("显示器 {0}：{1}×{2}{3}", i + 1, b.Width, b.Height, screens[i].Primary ? "（主屏）" : "");
-                cboScreen.Items.Add(new ScreenChoice(screens[i].DeviceName, text));
-            }
+                cboScreen.Items.Clear();
+                cboReminderScreen.Items.Clear();
 
-            int index = 0;
-            for (int i = 0; i < cboScreen.Items.Count; i++)
-            {
-                if (((ScreenChoice)cboScreen.Items[i]).Key == settings.ScreenKey)
+                string allText = "全部显示器（" + Screen.AllScreens.Length + " 台）";
+                cboScreen.Items.Add(new ScreenChoice("ALL", allText));
+                cboReminderScreen.Items.Add(new ScreenChoice("ALL", allText));
+
+                Screen[] screens = Screen.AllScreens;
+                for (int i = 0; i < screens.Length; i++)
                 {
-                    index = i;
-                    break;
+                    Rectangle b = screens[i].Bounds;
+                    string text = string.Format("显示器 {0}：{1}×{2}{3}", i + 1, b.Width, b.Height, screens[i].Primary ? "（主屏）" : "");
+                    cboScreen.Items.Add(new ScreenChoice(screens[i].DeviceName, text));
+                    cboReminderScreen.Items.Add(new ScreenChoice(screens[i].DeviceName, text));
                 }
+
+                int curtainIndex = FindScreenIndex(cboScreen, settings.ScreenKey);
+                if (curtainIndex < 0) curtainIndex = 0;
+                cboScreen.SelectedIndex = curtainIndex;
+                settings.ScreenKey = ((ScreenChoice)cboScreen.Items[curtainIndex]).Key;
+
+                // 提醒屏幕独立保存；显示器拔掉后回落到幕布当前屏幕，再不行回“全部”
+                int reminderIndex = FindScreenIndex(cboReminderScreen, settings.ReminderScreenKey);
+                if (reminderIndex < 0) reminderIndex = FindScreenIndex(cboReminderScreen, settings.ScreenKey);
+                if (reminderIndex < 0) reminderIndex = 0;
+                cboReminderScreen.SelectedIndex = reminderIndex;
+                settings.ReminderScreenKey = ((ScreenChoice)cboReminderScreen.Items[reminderIndex]).Key;
             }
-            cboScreen.SelectedIndex = index;
-            settings.ScreenKey = ((ScreenChoice)cboScreen.Items[index]).Key;
+            finally
+            {
+                suppressScreenEvents = false;
+            }
+            UpdateReminderInfo();
+        }
+
+        private static int FindScreenIndex(ComboBox cbo, string key)
+        {
+            for (int i = 0; i < cbo.Items.Count; i++)
+            {
+                if (((ScreenChoice)cbo.Items[i]).Key == key) return i;
+            }
+            return -1;
         }
 
         private void UpdateSwatchSelection()
@@ -1543,6 +1585,7 @@ namespace ScreenCurtainTool
             chkSeconds.Enabled = chkClock.Checked;
             posPad.Enabled = chkClock.Checked;
             chkChime.Enabled = chkReminder.Checked;
+            cboReminderScreen.Enabled = chkReminder.Checked;
             cboReminderSeconds.Enabled = chkReminder.Checked;
             tbReminderOpacity.Enabled = chkReminder.Checked;
         }
@@ -1605,11 +1648,27 @@ namespace ScreenCurtainTool
             ShowReminder(DateTime.Now.ToString("HH:mm"), settings.ReminderSeconds, settings.ReminderChime);
         }
 
+        private List<Screen> SelectedReminderScreens()
+        {
+            string key = settings.ReminderScreenKey;
+            if (string.IsNullOrEmpty(key)) key = settings.ScreenKey;
+
+            List<Screen> list = new List<Screen>();
+            Screen[] screens = Screen.AllScreens;
+            for (int i = 0; i < screens.Length; i++)
+            {
+                if (key == "ALL" || screens[i].DeviceName == key)
+                    list.Add(screens[i]);
+            }
+            if (list.Count == 0 && Screen.PrimaryScreen != null) list.Add(Screen.PrimaryScreen);
+            return list;
+        }
+
         private void ShowReminder(string text, int seconds, bool chime)
         {
             CloseReminder();
 
-            List<Screen> screens = SelectedScreens();
+            List<Screen> screens = SelectedReminderScreens();
             if (screens.Count == 0) screens.Add(Screen.PrimaryScreen);
 
             reminderSession = new ReminderSession(screens, settings.CurtainColor, text, seconds, settings.ReminderOpacity);
@@ -1728,7 +1787,10 @@ namespace ScreenCurtainTool
         private void UpdateReminderInfo()
         {
             if (lblReminderInfo == null) return;
-            lblReminderInfo.Text = "提醒出现时\n\n· 全屏超大时分\n· 出现后匀速淡出\n· 鼠标键盘照常使用\n· 浓度 " +
+            string screenText = "全部显示器";
+            if (cboReminderScreen != null && cboReminderScreen.SelectedItem != null)
+                screenText = ((ScreenChoice)cboReminderScreen.SelectedItem).Text;
+            lblReminderInfo.Text = "提醒出现时\n\n· 屏幕 " + screenText + "\n· 全屏超大时分\n· 出现后匀速淡出\n· 鼠标键盘照常使用\n· 浓度 " +
                 (tbReminderOpacity == null ? settings.ReminderOpacity : tbReminderOpacity.Value) + "%";
         }
 
@@ -1759,9 +1821,19 @@ namespace ScreenCurtainTool
             UpdateReminderStatus();
         }
 
+        private void cboReminderScreen_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            if (!ready || suppressScreenEvents) return;
+            ScreenChoice choice = cboReminderScreen.SelectedItem as ScreenChoice;
+            if (choice == null) return;
+            settings.ReminderScreenKey = choice.Key;
+            SettingsStore.Save(settings);
+            UpdateReminderInfo();
+        }
+
         private void cboScreen_SelectedIndexChanged(object sender, EventArgs e)
         {
-            if (!ready) return;
+            if (!ready || suppressScreenEvents) return;
             ScreenChoice choice = cboScreen.SelectedItem as ScreenChoice;
             if (choice == null) return;
             settings.ScreenKey = choice.Key;
