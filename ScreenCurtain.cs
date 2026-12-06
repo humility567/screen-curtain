@@ -1124,7 +1124,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.8.10";
+        private const string AppVersion = "1.8.11";
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
@@ -1390,7 +1390,7 @@ namespace ScreenCurtainTool
             cardCurtain.Controls.Add(chkHint);
             cardCurtain.Controls.Add(chkClickThrough);
 
-            Label lblClockSize = FieldLabel("时间大小", 16, 554);
+            Label lblClockSize = FieldLabel("时间大小", 16, 546);
             cardCurtain.Controls.Add(lblClockSize);
 
             lblClockSizeValue = new Label();
@@ -1499,11 +1499,11 @@ namespace ScreenCurtainTool
 
             cardReminder.Controls.Add(SectionLabel("提醒外观", 16, 296));
 
-            cardReminder.Controls.Add(FieldLabel("时间大小", 16, 324));
+            cardReminder.Controls.Add(FieldLabel("时间大小", 16, 316));
 
             lblReminderSizeValue = new Label();
             lblReminderSizeValue.Text = "100%";
-            lblReminderSizeValue.Location = new Point(292, 324);
+            lblReminderSizeValue.Location = new Point(292, 316);
             lblReminderSizeValue.Size = new Size(52, 20);
             lblReminderSizeValue.TextAlign = ContentAlignment.MiddleRight;
             lblReminderSizeValue.ForeColor = Color.FromArgb(70, 70, 70);
@@ -1603,14 +1603,6 @@ namespace ScreenCurtainTool
             cardReminder.Controls.Add(btnReminderPreview);
             tips.SetToolTip(btnReminderPreview, "立刻演示一次提醒效果，方便调颜色、字号和时长");
 
-            Label lblReminderSizeNote = new Label();
-            lblReminderSizeNote.Text = "时间大小与显示秒只作用于整点提醒";
-            lblReminderSizeNote.Location = new Point(16, 554);
-            lblReminderSizeNote.Size = new Size(330, 20);
-            lblReminderSizeNote.ForeColor = TextGray;
-            lblReminderSizeNote.BackColor = Color.Transparent;
-            lblReminderSizeNote.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
-            cardReminder.Controls.Add(lblReminderSizeNote);
 
             // ================= 底部：程序级操作 =================
             chkAutoStart = MakeCheck("开机自动启动（关闭窗口后在托盘运行）", 12, 620, 340);
@@ -2769,6 +2761,9 @@ namespace ScreenCurtainTool
         }
     }
 }
+
+
+
 
 
 
