@@ -23,14 +23,6 @@ namespace ScreenCurtainTool
         public const int GWL_EXSTYLE = -20;
 
         public const uint LWA_ALPHA = 0x00000002;
-        public const int AC_SRC_OVER = 0x00;
-        public const int AC_SRC_ALPHA = 0x01;
-        public const int ULW_ALPHA = 0x02;
-
-        public const uint SWP_SHOWWINDOW = 0x0040;
-        public const uint RDW_INVALIDATE = 0x0001;
-        public const uint RDW_ERASE = 0x0004;
-        public const uint RDW_ALLCHILDREN = 0x0080;
 
         public const int WM_HOTKEY = 0x0312;
         public const uint MOD_ALT = 0x0001;
@@ -58,53 +50,6 @@ namespace ScreenCurtainTool
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetLayeredWindowAttributes(IntPtr hWnd, uint crKey, byte bAlpha, uint dwFlags);
-
-        [StructLayout(LayoutKind.Sequential)]
-        public struct Point32
-        {
-            public int X;
-            public int Y;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        public struct Size32
-        {
-            public int cx;
-            public int cy;
-        }
-
-        [StructLayout(LayoutKind.Sequential, Pack = 1)]
-        public struct BlendFunction
-        {
-            public byte BlendOp;
-            public byte BlendFlags;
-            public byte SourceConstantAlpha;
-            public byte AlphaFormat;
-        }
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst,
-            ref Point32 dst, ref Size32 size, IntPtr hdcSrc, ref Point32 src,
-            int crKey, ref BlendFunction blend, int flags);
-
-        [DllImport("gdi32.dll")]
-        public static extern IntPtr CreateCompatibleDC(IntPtr hDC);
-
-        [DllImport("gdi32.dll")]
-        public static extern bool DeleteDC(IntPtr hDC);
-
-        [DllImport("gdi32.dll")]
-        public static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObject);
-
-        [DllImport("gdi32.dll")]
-        public static extern bool DeleteObject(IntPtr hObject);
-
-        [DllImport("user32.dll")]
-        public static extern IntPtr GetDesktopWindow();
-
-        [DllImport("user32.dll")]
-        public static extern bool RedrawWindow(IntPtr hWnd, IntPtr updateRect,
-            IntPtr updateRgn, uint flags);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -177,7 +122,7 @@ namespace ScreenCurtainTool
         // 整点提醒
         public bool ReminderOn = false;    // 每到整点弹一次提醒
         public bool ReminderChime = false; // 提醒时放一段钢琴三音
-        public int ReminderSeconds = 7;    // 提醒从出现到完全消失的秒数（先淡入，再平滑淡出）
+        public int ReminderSeconds = 7;    // 提醒从出现到完全消失的秒数（全程匀速淡出）
         public int ReminderOpacity = 88;   // 提醒幕布浓度，10 - 100，越大越不透明
         public string ReminderScreenKey = ""; // "ALL" 或显示器设备名；空 = 跟随幕布的显示屏幕
         public Color ReminderColor = Color.Empty; // 提醒幕布自己的颜色；Empty = 尚未初始化，取幕布颜色
@@ -762,49 +707,27 @@ namespace ScreenCurtainTool
         }
     }
 
-    /// <summary>
-    /// 整点提醒的一层。底图和时间数字分成两层，各自用 UpdateLayeredWindow
-    /// 推 alpha，不依赖窗口的 Opacity。这样淡出时数字可以先退，最后一帧
-    /// 也能真正压到全透明再撤窗口，不会闪一下。
-    /// </summary>
-    internal class ReminderLayer : Form
+    /// <summary>整点提醒用的全屏窗口：铺纯色 + 居中超大时分，不抢焦点、不吃鼠标</summary>
+    internal class ReminderForm : Form
     {
         private readonly Color shade;
-        private readonly bool digits;
-        private readonly Rectangle layerBounds;
-        private readonly Bitmap bitmap;
-        private readonly Font font;
         private string timeText;
+        private readonly int timeScale;
 
-        private IntPtr hDc = IntPtr.Zero;
-        private IntPtr hBitmap = IntPtr.Zero;
-        private IntPtr hOld = IntPtr.Zero;
-        private int alpha = -1;
-        private bool disposed;
-
-        public ReminderLayer(Screen screen, Color shade, string timeText, int timeScale, bool digits)
+        public ReminderForm(Screen screen, Color shade, string timeText, int timeScale)
         {
             this.shade = shade;
-            this.digits = digits;
             this.timeText = timeText;
+            this.timeScale = Math.Max(50, Math.Min(200, timeScale));
 
-            layerBounds = digits
-                ? DigitBounds(screen.Bounds, timeText, timeScale)
-                : screen.Bounds;
-            Bounds = layerBounds;
-
-            SetStyle(ControlStyles.Opaque | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
-            AutoScaleMode = AutoScaleMode.None;
+            Bounds = screen.Bounds;
             TopMost = true;
             ShowInTaskbar = false;
-            BackColor = Color.Black;
+            BackColor = shade;
             Cursor = Cursors.Default;
-
-            bitmap = new Bitmap(layerBounds.Width, layerBounds.Height, PixelFormat.Format32bppArgb);
-            font = new Font("Segoe UI", FontSize(screen.Bounds, timeText, timeScale), FontStyle.Bold, GraphicsUnit.Pixel);
-            Render();
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -814,8 +737,7 @@ namespace ScreenCurtainTool
             get
             {
                 CreateParams cp = base.CreateParams;
-                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TOOLWINDOW |
-                              Native.WS_EX_NOACTIVATE | Native.WS_EX_TRANSPARENT;
+                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TRANSPARENT;
                 return cp;
             }
         }
@@ -823,181 +745,61 @@ namespace ScreenCurtainTool
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            // 提醒窗口不进截图/录屏
+            // 整点提醒同样不进截图/录屏
             try { Native.SetWindowDisplayAffinity(Handle, Native.WDA_EXCLUDEFROMCAPTURE); } catch { }
         }
 
-        protected override void OnPaintBackground(PaintEventArgs e)
+        /// <summary>percent 为不透明度百分比，0 全透明，100 完全不透</summary>
+        public void SetOpacityPercent(int percent)
         {
+            if (percent < 0) percent = 0;
+            if (percent > 100) percent = 100;
+            SetOpacityAlpha((int)Math.Round(255.0 * percent / 100.0));
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        /// <summary>直接设置 0-255 的图层 alpha，供淡出动画逐帧使用，避免百分比取整造成台阶</summary>
+        public void SetOpacityAlpha(int alpha)
         {
-        }
-
-        /// <summary>建句柄、上传位图，此时 alpha 为 0，屏幕上还看不见。</summary>
-        public void Prepare()
-        {
-            IntPtr handle = Handle;
-            if (handle == IntPtr.Zero) return;
-
-            hDc = Native.CreateCompatibleDC(IntPtr.Zero);
-            hBitmap = bitmap.GetHbitmap(Color.FromArgb(0));
-            hOld = Native.SelectObject(hDc, hBitmap);
-            Push(0);
-        }
-
-        public void Appear()
-        {
-            if (Handle == IntPtr.Zero) return;
-            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
-                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE |
-                Native.SWP_SHOWWINDOW);
-        }
-
-        public void SetAlpha(int value)
-        {
-            if (value < 0) value = 0;
-            if (value > 255) value = 255;
-            if (value == alpha) return;
-            Push(value);
-        }
-
-        /// <summary>不管当前值是多少都推一帧，用于把窗口压成全透明。</summary>
-        public void ForceAlpha(int value)
-        {
-            if (value < 0) value = 0;
-            if (value > 255) value = 255;
-            Push(value);
+            if (alpha < 0) alpha = 0;
+            if (alpha > 255) alpha = 255;
+            Native.SetLayeredWindowAttributes(Handle, 0, (byte)alpha, Native.LWA_ALPHA);
         }
 
         public void SetTimeText(string text)
         {
             if (text == timeText) return;
             timeText = text;
-            Render();
-            if (hDc != IntPtr.Zero) Push(alpha < 0 ? 0 : alpha);
+            Invalidate();
         }
 
-        private void Push(int value)
+        protected override void OnPaint(PaintEventArgs e)
         {
-            if (hDc == IntPtr.Zero) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
-            Native.Point32 dst = new Native.Point32();
-            dst.X = Bounds.X;
-            dst.Y = Bounds.Y;
-
-            Native.Size32 size = new Native.Size32();
-            size.cx = bitmap.Width;
-            size.cy = bitmap.Height;
-
-            Native.Point32 src = new Native.Point32();
-            src.X = 0;
-            src.Y = 0;
-
-            Native.BlendFunction blend = new Native.BlendFunction();
-            blend.BlendOp = Native.AC_SRC_OVER;
-            blend.BlendFlags = 0;
-            blend.SourceConstantAlpha = (byte)value;
-            blend.AlphaFormat = Native.AC_SRC_ALPHA;
-
-            Native.UpdateLayeredWindow(Handle, IntPtr.Zero, ref dst, ref size,
-                hDc, ref src, 0, ref blend, Native.ULW_ALPHA);
-            alpha = value;
-        }
-
-        private void Render()
-        {
-            using (Graphics g = Graphics.FromImage(bitmap))
+            using (SolidBrush bg = new SolidBrush(shade))
             {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-
-                if (!digits)
-                {
-                    using (SolidBrush bg = new SolidBrush(shade))
-                    {
-                        g.FillRectangle(bg, 0, 0, bitmap.Width, bitmap.Height);
-                    }
-                    return;
-                }
-
-                g.Clear(Color.Transparent);
-                using (StringFormat sf = new StringFormat())
-                using (SolidBrush fore = new SolidBrush(ClockRenderer.IsDark(shade) ? Color.White : Color.Black))
-                {
-                    sf.Alignment = StringAlignment.Center;
-                    sf.LineAlignment = StringAlignment.Center;
-                    sf.FormatFlags = StringFormatFlags.NoWrap;
-                    g.DrawString(timeText, font, fore,
-                        new RectangleF(0f, 0f, bitmap.Width, bitmap.Height), sf);
-                }
+                g.FillRectangle(bg, ClientRectangle);
             }
-        }
 
-        private static float FontSize(Rectangle screenBounds, string text, int timeScale)
-        {
-            float size = Math.Min(screenBounds.Height * 0.36f, screenBounds.Width * 0.155f);
+            bool dark = ClockRenderer.IsDark(shade);
+            float size = Math.Min(ClientSize.Height * 0.36f, ClientSize.Width * 0.155f);
             if (size < 48f) size = 48f;
-            size *= Math.Max(50, Math.Min(200, timeScale)) / 100f;
-            float maxSize = screenBounds.Width * (text.Length > 5 ? 0.20f : 0.30f);
+            size *= timeScale / 100f;
+            // 放大后仍要保证时间不会横向溢出屏幕；带秒时字符更多，上限更保守
+            float maxSize = ClientSize.Width * (timeText.Length > 5 ? 0.20f : 0.30f);
             if (size > maxSize) size = maxSize;
-            if (size < 8f) size = 8f;
-            return size;
-        }
 
-        private static Rectangle DigitBounds(Rectangle screenBounds, string text, int timeScale)
-        {
-            float size = FontSize(screenBounds, text, timeScale);
-            using (Bitmap probe = new Bitmap(1, 1))
-            using (Graphics g = Graphics.FromImage(probe))
-            using (Font probeFont = new Font("Segoe UI", size, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+            using (Font font = new Font("Segoe UI", size, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (StringFormat sf = new StringFormat())
+            using (SolidBrush fore = new SolidBrush(dark ? Color.White : Color.Black))
             {
-                SizeF measured = g.MeasureString(text, probeFont, new PointF(0f, 0f), sf);
-                int pad = (int)Math.Ceiling(size * 0.32f);
-                int width = Math.Min(screenBounds.Width, (int)Math.Ceiling(measured.Width) + pad * 2);
-                int height = Math.Min(screenBounds.Height, (int)Math.Ceiling(measured.Height) + pad * 2);
-                if (width < 32) width = Math.Min(screenBounds.Width, 32);
-                if (height < 32) height = Math.Min(screenBounds.Height, 32);
-
-                return new Rectangle(
-                    screenBounds.X + (screenBounds.Width - width) / 2,
-                    screenBounds.Y + (screenBounds.Height - height) / 2,
-                    width, height);
+                sf.Alignment = StringAlignment.Center;
+                sf.LineAlignment = StringAlignment.Center;
+                RectangleF area = new RectangleF(0f, 0f, ClientSize.Width, ClientSize.Height);
+                g.DrawString(timeText, font, fore, area, sf);
             }
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposed)
-            {
-                base.Dispose(disposing);
-                return;
-            }
-            disposed = true;
-
-            if (hDc != IntPtr.Zero)
-            {
-                if (hOld != IntPtr.Zero)
-                {
-                    Native.SelectObject(hDc, hOld);
-                    hOld = IntPtr.Zero;
-                }
-                Native.DeleteDC(hDc);
-                hDc = IntPtr.Zero;
-            }
-            if (hBitmap != IntPtr.Zero)
-            {
-                Native.DeleteObject(hBitmap);
-                hBitmap = IntPtr.Zero;
-            }
-            if (disposing)
-            {
-                if (font != null) font.Dispose();
-                if (bitmap != null) bitmap.Dispose();
-            }
-            base.Dispose(disposing);
         }
     }
 
@@ -1117,54 +919,44 @@ namespace ScreenCurtainTool
         }
     }
 
-    /// <summary>一次提醒：底图和时间数字分两层，先淡入，再按参考项目的节奏平滑淡出</summary>
+    /// <summary>一次提醒：出现即满浓度，随后从第一毫秒到消失全程同一个速度线性淡出，可同时覆盖多块屏</summary>
     internal class ReminderSession
     {
-        private readonly int startAlpha;
-        private readonly double total;
-        private readonly double fadeIn;
-        private readonly double hold;
+        private readonly int opacityPercent;   // 不透明度百分比，来自整点提醒的独立浓度设置
+        private readonly int startAlpha;       // 起始 0-255 图层 alpha，淡出直接在这个值上做
+        private readonly int durationMs;       // 从出现到完全消失的总时长
         private readonly bool showSeconds;
         private string lastText;
 
-        private readonly List<ReminderLayer> backdrops = new List<ReminderLayer>();
-        private readonly List<ReminderLayer> digits = new List<ReminderLayer>();
+        private readonly List<ReminderForm> forms = new List<ReminderForm>();
         private readonly Timer timer;
         private readonly DateTime startedAt;
         private bool closed;
-        private bool ending;
-        private DateTime endAt;
+        private Timer cleanupTimer;
 
         public DateTime ClosedAt { get; private set; }
 
         public ReminderSession(IEnumerable<Screen> screens, Color color, string text, int seconds, int opacity, int timeScale, bool showSeconds)
         {
-            total = Math.Max(2, seconds);
-            fadeIn = Math.Min(0.38, total * 0.12);
-            hold = Math.Min(total * 0.45, 3.0);
-            startAlpha = (int)Math.Round(255.0 * Math.Max(10, Math.Min(100, opacity)) / 100.0);
+            durationMs = Math.Max(2, seconds) * 1000;
+            opacityPercent = Math.Max(10, Math.Min(100, opacity));
+            startAlpha = (int)Math.Round(255.0 * opacityPercent / 100.0);
             this.showSeconds = showSeconds;
             lastText = text;
 
             foreach (Screen sc in screens)
             {
-                ReminderLayer backdrop = new ReminderLayer(sc, color, text, timeScale, false);
-                backdrop.Prepare();
-                backdrops.Add(backdrop);
-
-                ReminderLayer digit = new ReminderLayer(sc, color, text, timeScale, true);
-                digit.Prepare();
-                digits.Add(digit);
+                ReminderForm f = new ReminderForm(sc, color, text, timeScale);
+                f.SetOpacityAlpha(0);   // 先把句柄建好并压到全透明，避免 Show 的第一帧闪满色
+                f.Show();
+                f.SetOpacityAlpha(startAlpha);   // 不做淡入，直接满浓度出现
+                forms.Add(f);
             }
 
             startedAt = DateTime.Now;
             timer = new Timer();
-            timer.Interval = 33;
+            timer.Interval = 15;
             timer.Tick += Tick;
-
-            // 先铺底再铺字：同一层里后出现的在更上面
-            for (int i = 0; i < backdrops.Count; i++) backdrops[i].Appear();
-            for (int i = 0; i < digits.Count; i++) digits[i].Appear();
             timer.Start();
         }
 
@@ -1172,20 +964,11 @@ namespace ScreenCurtainTool
 
         public void RaiseTop()
         {
-            for (int i = 0; i < backdrops.Count; i++)
+            for (int i = 0; i < forms.Count; i++)
             {
                 try
                 {
-                    Native.SetWindowPos(backdrops[i].Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
-                        Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
-                }
-                catch { }
-            }
-            for (int i = 0; i < digits.Count; i++)
-            {
-                try
-                {
-                    Native.SetWindowPos(digits[i].Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                    Native.SetWindowPos(forms[i].Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                         Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
                 }
                 catch { }
@@ -1198,78 +981,65 @@ namespace ScreenCurtainTool
             closed = true;
             ClosedAt = DateTime.Now;
             try { timer.Stop(); timer.Dispose(); } catch { }
-            DropLayers();
-            RedrawDesktop();
+            StopCleanupTimer();
+            HideForms();
+            DisposeForms();
         }
 
-        /// <summary>先把两层压到全透明，等桌面完成一次重画，再撤窗口。</summary>
+        /// <summary>淡出到 0 后先隐藏，留一帧给 DWM 提交透明状态，再销毁窗口；避免关窗瞬间闪一下</summary>
         private void FinishFadeOut()
         {
             if (closed) return;
             closed = true;
             ClosedAt = DateTime.Now;
             try { timer.Stop(); timer.Dispose(); } catch { }
-            DropLayers();
-            RedrawDesktop();
+            HideForms();
+            if (cleanupTimer == null)
+            {
+                cleanupTimer = new Timer();
+                cleanupTimer.Interval = 80;
+                cleanupTimer.Tick += delegate
+                {
+                    StopCleanupTimer();
+                    DisposeForms();
+                };
+            }
+            cleanupTimer.Start();
         }
 
-        private void ForceAlphaZero()
+        private void StopCleanupTimer()
         {
-            for (int i = 0; i < digits.Count; i++) { try { digits[i].ForceAlpha(0); } catch { } }
-            for (int i = 0; i < backdrops.Count; i++) { try { backdrops[i].ForceAlpha(0); } catch { } }
+            if (cleanupTimer == null) return;
+            try { cleanupTimer.Stop(); cleanupTimer.Dispose(); } catch { }
+            cleanupTimer = null;
         }
 
-        private void DropLayers()
+        private void HideForms()
         {
-            Drop(digits);
-            Drop(backdrops);
-        }
-
-        private static void Drop(List<ReminderLayer> layers)
-        {
-            for (int i = 0; i < layers.Count; i++)
+            for (int i = 0; i < forms.Count; i++)
             {
                 try
                 {
-                    layers[i].ForceAlpha(0);
-                    layers[i].Hide();
-                    layers[i].Dispose();
+                    if (forms[i].IsHandleCreated) Native.ShowWindow(forms[i].Handle, Native.SW_HIDE);
                 }
                 catch { }
             }
-            layers.Clear();
         }
 
-        private static void RedrawDesktop()
+        private void DisposeForms()
         {
-            try
+            for (int i = 0; i < forms.Count; i++)
             {
-                Native.RedrawWindow(Native.GetDesktopWindow(), IntPtr.Zero, IntPtr.Zero,
-                    Native.RDW_INVALIDATE | Native.RDW_ERASE | Native.RDW_ALLCHILDREN);
+                try { forms[i].Close(); forms[i].Dispose(); } catch { }
             }
-            catch { }
+            forms.Clear();
         }
 
         private void Tick(object sender, EventArgs e)
         {
             if (closed) return;
-            double elapsed = (DateTime.Now - startedAt).TotalSeconds;
-
-            if (ending || elapsed >= total)
-            {
-                if (!ending)
-                {
-                    ending = true;
-                    endAt = DateTime.Now;
-                    ForceAlphaZero();
-                    return;
-                }
-                if ((DateTime.Now - endAt).TotalMilliseconds >= 140.0)
-                {
-                    FinishFadeOut();
-                }
-                return;
-            }
+            double t = (DateTime.Now - startedAt).TotalMilliseconds / durationMs;
+            if (t >= 1.0) { ApplyAlpha(0); FinishFadeOut(); return; }
 
             if (showSeconds)
             {
@@ -1277,71 +1047,24 @@ namespace ScreenCurtainTool
                 if (nowText != lastText)
                 {
                     lastText = nowText;
-                    for (int i = 0; i < digits.Count; i++)
+                    for (int i = 0; i < forms.Count; i++)
                     {
-                        try { digits[i].SetTimeText(nowText); } catch { }
+                        try { forms[i].SetTimeText(nowText); } catch { }
                     }
                 }
             }
 
-            double fade = Fade(elapsed);
-            int backdropAlpha = (int)Math.Round(startAlpha * fade);
-            int digitAlpha = (int)Math.Round(startAlpha * fade * DigitFade(elapsed));
-            if (digitAlpha < 10) digitAlpha = 0;
-
-            for (int i = 0; i < backdrops.Count; i++)
-            {
-                try { backdrops[i].SetAlpha(backdropAlpha); } catch { }
-            }
-            for (int i = 0; i < digits.Count; i++)
-            {
-                try { digits[i].SetAlpha(digitAlpha); } catch { }
-            }
+            // 线性：起点到终点速度完全一致；直接用 0-255 alpha，避免百分比取整形成阶梯
+            int alpha = (int)Math.Round(startAlpha * (1.0 - t));
+            ApplyAlpha(alpha);
         }
 
-        private double Fade(double elapsed)
+        private void ApplyAlpha(int alpha)
         {
-            if (elapsed < fadeIn)
+            for (int i = 0; i < forms.Count; i++)
             {
-                return EaseOut(elapsed / fadeIn);
+                try { forms[i].SetOpacityAlpha(alpha); } catch { }
             }
-            if (elapsed < hold)
-            {
-                return 1.0;
-            }
-            double span = total - hold;
-            if (span <= 0.001) return 0.0;
-            double p = (elapsed - hold) / span;
-            if (p > 1.0) p = 1.0;
-            return 1.0 - Smooth(p);
-        }
-
-        /// <summary>数字比底图多退一截，避免最后只剩一层白字挂在桌面上。</summary>
-        private double DigitFade(double elapsed)
-        {
-            if (elapsed <= hold) return 1.0;
-            double span = total - hold;
-            if (span <= 0.001) return 1.0;
-            double p = (elapsed - hold) / span;
-            if (p < 0) p = 0;
-            if (p > 1) p = 1;
-            double left = 1.0 - p;
-            return left * left * left;
-        }
-
-        private static double EaseOut(double p)
-        {
-            if (p < 0) p = 0;
-            if (p > 1) p = 1;
-            double left = 1.0 - p;
-            return 1.0 - left * left * left;
-        }
-
-        private static double Smooth(double p)
-        {
-            if (p < 0) p = 0;
-            if (p > 1) p = 1;
-            return p * p * (3.0 - 2.0 * p);
         }
     }
 
@@ -1454,7 +1177,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.8.13";
+        private const string AppVersion = "1.8.14";
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
@@ -1487,6 +1210,7 @@ namespace ScreenCurtainTool
         private Button btnReminderCustom;
         private Button btnCustom;
         private Label lblReminderNext;
+        private Label reminderDot;
         private Button btnReminderPreview;
         private Timer reminderTimer;
         private ReminderSession reminderSession;
@@ -1761,7 +1485,7 @@ namespace ScreenCurtainTool
             // ================= 卡片二：整点时间提醒 =================
             CardPanel cardReminder = new CardPanel();
             cardReminder.Title = "整点时间提醒";
-            cardReminder.Subtitle = "独立屏幕/颜色/字号 · 平滑淡出";
+            cardReminder.Subtitle = "独立屏幕/颜色/字号 · 匀速淡出";
             cardReminder.Accent = Color.FromArgb(14, 124, 102);
             cardReminder.Location = new Point(386, 12);
             cardReminder.Size = new Size(362, 600);
@@ -1770,24 +1494,27 @@ namespace ScreenCurtainTool
             chkReminder = MakeCheck("开启整点提醒", 16, 44, 330);
             chkReminder.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold, GraphicsUnit.Point);
             cardReminder.Controls.Add(chkReminder);
-            tips.SetToolTip(chkReminder, "每到整点，用「提醒色」铺满「提醒屏幕」选中的屏幕，正中显示时间，出现后平滑淡出");
+            tips.SetToolTip(chkReminder, "每到整点，用「提醒色」铺满「提醒屏幕」选中的屏幕，正中显示时间，出现后匀速淡出");
 
-            CardPanel statusBox = new CardPanel();
-            statusBox.ShowHeader = false;
-            statusBox.BackColor = Color.FromArgb(242, 249, 246);
-            statusBox.Location = new Point(16, 72);
-            statusBox.Size = new Size(330, 30);
-            cardReminder.Controls.Add(statusBox);
+            reminderDot = new Label();
+            reminderDot.Text = "●";
+            reminderDot.Location = new Point(13, 76);
+            reminderDot.Size = new Size(13, 20);
+            reminderDot.TextAlign = ContentAlignment.MiddleCenter;
+            reminderDot.Font = new Font("Microsoft YaHei UI", 7F, FontStyle.Regular, GraphicsUnit.Point);
+            reminderDot.ForeColor = Color.FromArgb(14, 124, 102);
+            reminderDot.BackColor = Color.Transparent;
+            cardReminder.Controls.Add(reminderDot);
 
             lblReminderNext = new Label();
             lblReminderNext.Text = "";
-            lblReminderNext.Location = new Point(10, 6);
-            lblReminderNext.Size = new Size(310, 18);
+            lblReminderNext.Location = new Point(29, 76);
+            lblReminderNext.Size = new Size(304, 20);
             lblReminderNext.TextAlign = ContentAlignment.MiddleLeft;
             lblReminderNext.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
             lblReminderNext.ForeColor = TextGray;
             lblReminderNext.BackColor = Color.Transparent;
-            statusBox.Controls.Add(lblReminderNext);
+            cardReminder.Controls.Add(lblReminderNext);
 
             Panel lineReminder = new Panel();
             lineReminder.BackColor = Color.FromArgb(236, 236, 236);
@@ -1821,7 +1548,7 @@ namespace ScreenCurtainTool
             cboReminderSeconds.DropDown += Combo_DropDown;
             cboReminderSeconds.DropDownClosed += Combo_DropDownClosed;
             cardReminder.Controls.Add(cboReminderSeconds);
-            tips.SetToolTip(cboReminderSeconds, "从出现到完全消失的总时长；先淡入，再平滑淡出");
+            tips.SetToolTip(cboReminderSeconds, "从出现到完全消失的总时长，整段时间用同一个速度淡出");
 
             chkReminderShowSeconds = MakeCheck("显示秒", 16, 264, 110);
             cardReminder.Controls.Add(chkReminderShowSeconds);
@@ -1925,11 +1652,9 @@ namespace ScreenCurtainTool
             btnReminderPreview.Text = "预览提醒效果";
             btnReminderPreview.Location = new Point(16, 506);
             btnReminderPreview.Size = new Size(330, 34);
+            btnReminderPreview.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             btnReminderPreview.Click += btnReminderPreview_Click;
             StyleSecondary(btnReminderPreview);
-            btnReminderPreview.BackColor = Color.FromArgb(240, 248, 245);
-            btnReminderPreview.ForeColor = Color.FromArgb(14, 124, 102);
-            btnReminderPreview.FlatAppearance.BorderColor = Color.FromArgb(190, 220, 212);
             cardReminder.Controls.Add(btnReminderPreview);
             tips.SetToolTip(btnReminderPreview, "立刻演示一次提醒效果，方便调颜色、字号和时长");
 
@@ -1960,7 +1685,7 @@ namespace ScreenCurtainTool
 
             Label lblHelp = new Label();
             lblHelp.Text = "幕布：勾选左上「显示幕布」盖住所选屏幕，鼠标键盘照常使用\r\n" +
-                           "提醒：每到整点全屏显示时间，可选秒，出现后平滑淡出\r\n" +
+                           "提醒：每到整点全屏显示时间，可选秒，出现后全程同一速度淡出\r\n" +
                            "截图：幕布和提醒不会进入截图/录屏，可正常截取桌面";
             lblHelp.Location = new Point(12, 691);
             lblHelp.Size = new Size(736, 48);
@@ -1968,16 +1693,6 @@ namespace ScreenCurtainTool
             lblHelp.BackColor = Color.Transparent;
             lblHelp.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
             Controls.Add(lblHelp);
-
-            Label lblVersion = new Label();
-            lblVersion.Text = "v" + AppVersion;
-            lblVersion.Location = new Point(632, 674);
-            lblVersion.Size = new Size(116, 20);
-            lblVersion.TextAlign = ContentAlignment.MiddleRight;
-            lblVersion.ForeColor = TextGray;
-            lblVersion.BackColor = Color.Transparent;
-            lblVersion.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
-            Controls.Add(lblVersion);
 
             // Tab 顺序：先幕布，再提醒，最后程序操作
             preview.TabIndex = 0;
@@ -2160,13 +1875,15 @@ namespace ScreenCurtainTool
             {
                 lblReminderNext.Text = "提醒已关闭";
                 lblReminderNext.ForeColor = TextGray;
+                if (reminderDot != null) reminderDot.ForeColor = Color.FromArgb(180, 180, 180);
                 return;
             }
             DateTime next = NextHour(DateTime.Now);
             TimeSpan left = next - DateTime.Now;
             if (left < TimeSpan.Zero) left = TimeSpan.Zero;
             lblReminderNext.Text = "下次 " + next.ToString("HH:mm") + " · " + LeftText(left);
-            lblReminderNext.ForeColor = Color.FromArgb(14, 124, 102);
+            lblReminderNext.ForeColor = Color.FromArgb(70, 70, 70);
+            if (reminderDot != null) reminderDot.ForeColor = Color.FromArgb(14, 124, 102);
         }
 
         private void reminderTimer_Tick(object sender, EventArgs e)
@@ -3096,3 +2813,20 @@ namespace ScreenCurtainTool
         }
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
