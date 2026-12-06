@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -7,6 +8,7 @@ using System.Drawing.Text;
 using System.IO;
 using System.Media;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -33,6 +35,7 @@ namespace ScreenCurtainTool
         public const uint SWP_NOZORDER = 0x0004;
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_FRAMECHANGED = 0x0020;
+        public const uint GW_OWNER = 4;
 
         // 让窗口不进入屏幕截图/录屏（Windows 10 2004+）
         public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
@@ -70,6 +73,35 @@ namespace ScreenCurtainTool
 
         [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
     }
 
     internal class CurtainSettings
@@ -1028,7 +1060,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.8.5";
+        private const string AppVersion = "1.8.6";
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
@@ -1845,12 +1877,97 @@ namespace ScreenCurtainTool
 
         private void btnCustom_Click(object sender, EventArgs e)
         {
+            Color? picked = PickColorNearPanel(settings.CurtainColor);
+            if (picked.HasValue) SetColor(picked.Value);
+        }
+
+        /// <summary>把系统调色板挪到设置面板旁边，而不是默认弹在屏幕正中</summary>
+        private Color? PickColorNearPanel(Color current)
+        {
             using (ColorDialog dlg = new ColorDialog())
             {
                 dlg.FullOpen = true;
-                dlg.Color = settings.CurtainColor;
-                if (dlg.ShowDialog(this) == DialogResult.OK) SetColor(dlg.Color);
+                dlg.Color = current;
+
+                int attempts = 0;
+                Timer positionTimer = new Timer();
+                positionTimer.Interval = 25;
+                positionTimer.Tick += delegate
+                {
+                    attempts++;
+                    if (PositionColorDialog())
+                    {
+                        positionTimer.Stop();
+                    }
+                    else if (attempts >= 80)
+                    {
+                        positionTimer.Stop();
+                    }
+                };
+                positionTimer.Start();
+                try
+                {
+                    if (dlg.ShowDialog(this) == DialogResult.OK) return dlg.Color;
+                    return null;
+                }
+                finally
+                {
+                    positionTimer.Stop();
+                    positionTimer.Dispose();
+                }
             }
+        }
+
+        private bool PositionColorDialog()
+        {
+            IntPtr owned = IntPtr.Zero;
+            IntPtr fallback = IntPtr.Zero;
+            uint myPid = (uint)Process.GetCurrentProcess().Id;
+
+            Native.EnumWindows(delegate(IntPtr hwnd, IntPtr lParam)
+            {
+                if (!Native.IsWindowVisible(hwnd) || hwnd == Handle) return true;
+                uint pid;
+                Native.GetWindowThreadProcessId(hwnd, out pid);
+                if (pid != myPid) return true;
+
+                StringBuilder cls = new StringBuilder(64);
+                Native.GetClassName(hwnd, cls, cls.Capacity);
+                if (cls.ToString() != "#32770") return true;
+
+                if (Native.GetWindow(hwnd, Native.GW_OWNER) == Handle)
+                {
+                    owned = hwnd;
+                    return false;
+                }
+                if (fallback == IntPtr.Zero) fallback = hwnd;
+                return true;
+            }, IntPtr.Zero);
+
+            IntPtr dialog = owned != IntPtr.Zero ? owned : fallback;
+            if (dialog == IntPtr.Zero) return false;
+
+            Native.RECT dr;
+            if (!Native.GetWindowRect(dialog, out dr)) return false;
+            int w = dr.Right - dr.Left;
+            int h = dr.Bottom - dr.Top;
+            if (w <= 0 || h <= 0) return false;
+
+            Rectangle panel = Bounds;
+            Rectangle area = Screen.FromControl(this).WorkingArea;
+            int gap = 12;
+
+            int x = panel.Right + gap;
+            if (x + w > area.Right) x = panel.Left - w - gap;
+            if (x < area.Left) x = area.Left + gap;
+
+            int y = panel.Top + 48;
+            if (y + h > area.Bottom) y = area.Bottom - h - gap;
+            if (y < area.Top) y = area.Top + gap;
+
+            Native.SetWindowPos(dialog, IntPtr.Zero, x, y, 0, 0,
+                Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+            return true;
         }
 
         private void tbTransparency_ValueChanged(object sender, EventArgs e)
@@ -1880,12 +1997,9 @@ namespace ScreenCurtainTool
 
         private void btnReminderCustom_Click(object sender, EventArgs e)
         {
-            using (ColorDialog dlg = new ColorDialog())
-            {
-                dlg.FullOpen = true;
-                dlg.Color = settings.ReminderColor.IsEmpty ? settings.CurtainColor : settings.ReminderColor;
-                if (dlg.ShowDialog(this) == DialogResult.OK) SetReminderColor(dlg.Color);
-            }
+            Color initial = settings.ReminderColor.IsEmpty ? settings.CurtainColor : settings.ReminderColor;
+            Color? picked = PickColorNearPanel(initial);
+            if (picked.HasValue) SetReminderColor(picked.Value);
         }
 
         private void SetReminderColor(Color c)
@@ -2560,5 +2674,6 @@ namespace ScreenCurtainTool
         }
     }
 }
+
 
 
