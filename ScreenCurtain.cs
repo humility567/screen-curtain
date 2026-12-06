@@ -1028,7 +1028,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.8.4";
+        private const string AppVersion = "1.8.5";
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
@@ -1219,9 +1219,10 @@ namespace ScreenCurtainTool
             }
 
             btnCustom = new Button();
-            btnCustom.Text = "自定义…";
-            btnCustom.Location = new Point(262, 278);
-            btnCustom.Size = new Size(80, 26);
+            btnCustom.Text = "自定义";
+            btnCustom.Location = new Point(262, 277);
+            btnCustom.Size = new Size(82, 28);
+            btnCustom.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
             btnCustom.FlatStyle = FlatStyle.Flat;
             btnCustom.FlatAppearance.BorderSize = 1;
             btnCustom.FlatAppearance.BorderColor = BorderGray;
@@ -1416,9 +1417,10 @@ namespace ScreenCurtainTool
             }
 
             btnReminderCustom = new Button();
-            btnReminderCustom.Text = "自定义…";
-            btnReminderCustom.Location = new Point(262, 370);
-            btnReminderCustom.Size = new Size(80, 26);
+            btnReminderCustom.Text = "自定义";
+            btnReminderCustom.Location = new Point(262, 369);
+            btnReminderCustom.Size = new Size(82, 28);
+            btnReminderCustom.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
             btnReminderCustom.FlatStyle = FlatStyle.Flat;
             btnReminderCustom.UseVisualStyleBackColor = false;
             btnReminderCustom.FlatAppearance.BorderSize = 1;
@@ -2558,3 +2560,5 @@ namespace ScreenCurtainTool
         }
     }
 }
+
+
