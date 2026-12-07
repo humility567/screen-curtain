@@ -304,6 +304,17 @@ namespace ScreenCurtainTool
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_FRAMECHANGED);
         }
 
+        /// <summary>
+        /// 重新压回置顶层。TopMost 只是“置顶层”而不是绝对最上面，
+        /// 别的置顶窗口后来创建/抬起时仍可能跑到幕布上面，所以需要定时校准。
+        /// </summary>
+        public void RaiseTopMost()
+        {
+            if (!IsHandleCreated) return;
+            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
@@ -1177,7 +1188,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.8.15";
+        private const string AppVersion = "1.8.16";
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
@@ -2339,6 +2350,10 @@ namespace ScreenCurtainTool
                 if (!reminderSession.IsClosed) return;
                 if ((DateTime.Now - reminderSession.ClosedAt).TotalMilliseconds < 300) return;
             }
+
+            // TopMost 窗口之间也有前后顺序；定时把幕布重新压回置顶层，
+            // 再把设置面板放到幕布之上，避免别的置顶窗口后来居上。
+            for (int i = 0; i < curtains.Count; i++) curtains[i].RaiseTopMost();
 
             Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
