@@ -16,9 +16,9 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("电脑幕布")]
 [assembly: System.Reflection.AssemblyDescription("遮屏幕布 + 整点提醒")]
 [assembly: System.Reflection.AssemblyProduct("电脑幕布")]
-[assembly: System.Reflection.AssemblyVersion("1.9.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.9.1.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.9.1")]
+[assembly: System.Reflection.AssemblyVersion("1.9.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.9.2.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.9.2")]
 [assembly: System.Reflection.AssemblyCopyright("MIT License")]
 
 namespace ScreenCurtainTool
@@ -123,6 +123,8 @@ namespace ScreenCurtainTool
         // Windows 10 1607+；老系统没有这个导出，调用处必须兜住
         [DllImport("user32.dll")]
         public static extern uint GetDpiForWindow(IntPtr hWnd);
+
+        public const uint GW_HWNDPREV = 3;
     }
 
     /// <summary>
@@ -141,7 +143,7 @@ namespace ScreenCurtainTool
                     uint dpi = Native.GetDpiForWindow(c.Handle);
                     if (dpi > 0) return dpi / 96f;
                 }
-                catch { }
+                catch (Exception ex) { Program.LogOnce("DPI:GetDpiForWindow 不可用（老系统）", ex); }
             }
             return 1f;
         }
@@ -355,7 +357,7 @@ namespace ScreenCurtainTool
                 Screen sc = Screen.FromHandle(Handle);
                 if (sc != null && Bounds != sc.Bounds) Bounds = sc.Bounds;
             }
-            catch { }
+            catch (Exception ex) { Program.LogOnce("幕布:WM_DPICHANGED 重置边界失败", ex); }
             ApplyClock();
         }
 
@@ -744,6 +746,9 @@ namespace ScreenCurtainTool
     /// <summary>把用户的设置记在 %APPDATA%\电脑幕布\settings.ini，下次打开沿用</summary>
     internal static class SettingsStore
     {
+        /// <summary>上一次写盘失败的原因；成功后置回 null。面板据此给用户弹一次提示。</summary>
+        internal static string LastSaveError;
+
         private static string FilePath
         {
             get
@@ -822,7 +827,7 @@ namespace ScreenCurtainTool
                 // 老配置没有 ReminderColor：第一次取当前幕布颜色作为提醒自己的颜色，之后两套颜色互不影响
                 if (s.ReminderColor.IsEmpty) s.ReminderColor = s.CurtainColor;
             }
-            catch { }
+            catch (Exception ex) { Program.LogOnce("配置:读取失败（已回退默认值）", ex); }
         }
 
         public static void Save(CurtainSettings s)
@@ -857,8 +862,14 @@ namespace ScreenCurtainTool
                 System.IO.File.WriteAllLines(tmp, lines, System.Text.Encoding.UTF8);
                 if (System.IO.File.Exists(FilePath)) System.IO.File.Replace(tmp, FilePath, null);
                 else System.IO.File.Move(tmp, FilePath);
+                LastSaveError = null;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // 写盘失败最坑：界面上看着改了，一重启全回默认值。留痕并由面板弹一次提示。
+                LastSaveError = ex.Message;
+                Program.LogOnce("配置:写入失败", ex);
+            }
         }
 
         private static Color ParseColor(string v, Color fallback)
@@ -988,7 +999,7 @@ namespace ScreenCurtainTool
                 }
                 player.Play();
             }
-            catch { }
+            catch (Exception ex) { Program.LogOnce("提示音:播放失败", ex); }
         }
 
         private static MemoryStream BuildWav()
@@ -1136,7 +1147,7 @@ namespace ScreenCurtainTool
                     Native.SetWindowPos(forms[i].Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                         Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
                 }
-                catch { }
+                catch (Exception ex) { Program.LogOnce("幕布:置顶失败", ex); }
             }
         }
 
@@ -1187,7 +1198,7 @@ namespace ScreenCurtainTool
                 {
                     if (forms[i].IsHandleCreated) Native.ShowWindow(forms[i].Handle, Native.SW_HIDE);
                 }
-                catch { }
+                catch (Exception ex) { Program.LogOnce("幕布:隐藏失败", ex); }
             }
         }
 
@@ -1348,7 +1359,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.9.1";
+        private const string AppVersion = "1.9.2";
 
         // 整点过了这么久还没弹，就不再补弹（睡眠唤醒、系统卡顿在 1 分钟内仍然照弹）
         private const double ReminderGraceSeconds = 60.0;
@@ -1403,6 +1414,7 @@ namespace ScreenCurtainTool
         private bool suppressCurtainCheck;
         private bool suppressScreenEvents;
         private bool suppressClickThroughPrompt;
+        private bool saveErrorWarned;
 
         public ControlPanel() : this(false)
         {
@@ -2382,6 +2394,30 @@ namespace ScreenCurtainTool
             if (saveTimer == null || !saveTimer.Enabled) return;
             saveTimer.Stop();
             SettingsStore.Save(settings);
+            WarnSaveErrorOnce();
+        }
+
+        /// <summary>配置写盘失败绝不能无声无息：用户以为存上了，下次开机全变默认值</summary>
+        private void WarnSaveErrorOnce()
+        {
+            if (SettingsStore.LastSaveError == null)
+            {
+                saveErrorWarned = false;
+                return;
+            }
+            if (saveErrorWarned) return;
+            saveErrorWarned = true;
+            try
+            {
+                if (tray != null)
+                {
+                    tray.ShowBalloonTip(6000, "设置没能保存",
+                        "写入 settings.ini 失败：" + SettingsStore.LastSaveError
+                        + "。本次改动只在内存里生效，退出后不会保留。",
+                        ToolTipIcon.Warning);
+                }
+            }
+            catch (Exception ex) { Program.LogOnce("托盘:气泡提示失败", ex); }
         }
 
         private void reminderSwatch_Click(object sender, EventArgs e)
@@ -2573,10 +2609,54 @@ namespace ScreenCurtainTool
 
             // TopMost 窗口之间也有前后顺序；定时把幕布重新压回置顶层，
             // 再把设置面板放到幕布之上，避免别的置顶窗口后来居上。
-            for (int i = 0; i < curtains.Count; i++) curtains[i].RaiseTopMost();
+            //
+            // 但静止桌面下不需要每 400ms 都真的重排一次（SetWindowPos 会让窗口管理器
+            // 重新算一次合成）。先看“紧挨在我们上面的那个窗口”有没有变：没变就说明
+            // 没人插队，这次跳过；变了说明有窗口压上来了，立刻重排。
+            // 兜底：最多连跳 5 次（约 2 秒）就无条件重排一次，避免任何“看不出来”的插队被漏掉。
+            bool forceRelayer = skippedTicks >= 5;
+            bool raisedAny = false;
 
-            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
-                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            for (int i = 0; i < curtains.Count; i++)
+            {
+                CurtainForm cf = curtains[i];
+                if (cf == null || !cf.IsHandleCreated) continue;
+                if (!forceRelayer && !NeedRelayer(cf.Handle)) continue;
+                cf.RaiseTopMost();
+                MarkRelayered(cf.Handle);
+                raisedAny = true;
+            }
+
+            // 面板收进托盘/最小化时抬高自己是纯粹的无用功，直接跳过
+            bool panelOnScreen = IsHandleCreated && Visible && WindowState != FormWindowState.Minimized;
+            if (panelOnScreen && (forceRelayer || NeedRelayer(Handle)))
+            {
+                Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                    Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+                MarkRelayered(Handle);
+                raisedAny = true;
+            }
+
+            skippedTicks = raisedAny ? 0 : skippedTicks + 1;
+        }
+
+        // 上次重排后“紧挨在我们上面”的窗口句柄。没变就代表 Z 序没被别人动过。
+        private readonly Dictionary<IntPtr, IntPtr> lastNeighbor = new Dictionary<IntPtr, IntPtr>();
+        private int skippedTicks;
+
+        private bool NeedRelayer(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero) return false;
+            IntPtr above = Native.GetWindow(hWnd, Native.GW_HWNDPREV);
+            IntPtr known;
+            if (lastNeighbor.TryGetValue(hWnd, out known) && known == above) return false;
+            return true;
+        }
+
+        private void MarkRelayered(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero) return;
+            lastNeighbor[hWnd] = Native.GetWindow(hWnd, Native.GW_HWNDPREV);
         }
 
         private bool AnyComboDroppedDown()
@@ -2651,6 +2731,7 @@ namespace ScreenCurtainTool
                     try { f.Close(); f.Dispose(); } catch { }
                 }
                 curtains.Clear();
+                lastNeighbor.Clear();
                 if (keepOnTopTimer != null) keepOnTopTimer.Stop();
                 if (chkCurtainOn != null) chkCurtainOn.Checked = false;
             }
@@ -2671,7 +2752,7 @@ namespace ScreenCurtainTool
                     BeginInvoke(new MethodInvoker(PerformRescue));
                     return;
                 }
-                catch { }
+                catch (Exception ex) { Program.LogOnce("应急撤幕:BeginInvoke 失败，改走同步", ex); }
             }
             PerformRescue();
         }
@@ -2697,7 +2778,7 @@ namespace ScreenCurtainTool
             if (tray != null)
             {
                 try { tray.ShowBalloonTip(2500, "已撤掉幕布", "右键应急出口生效，设置面板已打开。", ToolTipIcon.Info); }
-                catch { }
+                catch (Exception ex) { Program.LogOnce("托盘:气泡提示失败", ex); }
             }
         }
 
@@ -2863,7 +2944,7 @@ namespace ScreenCurtainTool
                         "关闭面板时检测到「鼠标穿透」是关的，已自动打开，避免整屏无法操作。",
                         ToolTipIcon.Warning);
                 }
-                catch { }
+                catch (Exception ex) { Program.LogOnce("托盘:气泡提示失败", ex); }
             }
             else if (!silent && !balloonShown && tray != null)
             {
@@ -2872,7 +2953,7 @@ namespace ScreenCurtainTool
                 {
                     tray.ShowBalloonTip(2500, "电脑幕布", "已最小化到任务栏通知区域，双击图标可重新打开。", ToolTipIcon.Info);
                 }
-                catch { }
+                catch (Exception ex) { Program.LogOnce("托盘:气泡提示失败", ex); }
             }
         }
 
@@ -2890,6 +2971,7 @@ namespace ScreenCurtainTool
 
             SetupTray();
             Activated += delegate { RaisePanel(); };
+            FitToWorkingArea();
 
             // exe 可能被移动过：已开启自启时，按当前路径刷新一次启动项
             if (chkAutoStart.Checked) WriteAutoStart(true);
@@ -2908,7 +2990,42 @@ namespace ScreenCurtainTool
                 Microsoft.Win32.SystemEvents.PowerModeChanged += SystemEvents_PowerModeChanged;
                 Microsoft.Win32.SystemEvents.TimeChanged += SystemEvents_TimeChanged;
             }
-            catch { }
+            catch (Exception ex) { Program.LogOnce("系统事件:订阅失败（睡眠唤醒/改时间不会重锚）", ex); }
+        }
+
+        /// <summary>
+        /// 面板是 760×752 的绝对坐标布局，在 1366×768 的笔记本上、或者 150% 缩放的
+        /// 屏幕上会被挤出工作区，底部按钮够不着。这里按工作区收口：放得下就一动不动
+        /// （100% 缩放下的观感与旧版逐像素一致），放不下才缩小并允许滚动。
+        /// </summary>
+        private void FitToWorkingArea()
+        {
+            Screen sc = Screen.FromControl(this);
+            if (sc == null) sc = Screen.PrimaryScreen;
+            if (sc == null) return;
+            Rectangle wa = sc.WorkingArea;
+            if (wa.Width < 240 || wa.Height < 240) return;
+
+            // 控件实际占用的范围（含页脚按钮/快捷键提示）
+            int needW = 0, needH = 0;
+            for (int i = 0; i < Controls.Count; i++)
+            {
+                Rectangle r = Controls[i].Bounds;
+                if (r.Right > needW) needW = r.Right;
+                if (r.Bottom > needH) needH = r.Bottom;
+            }
+            if (needW <= 0 || needH <= 0) return;
+
+            // 放得下：保持原样，绝不改尺寸
+            if (needW <= wa.Width - 16 && needH <= wa.Height - 16) return;
+
+            AutoScroll = true;
+            // +20 是给滚动条留的余量，避免竖条一出现就多出一条横条
+            int cw = Math.Min(needW + 20, Math.Max(320, wa.Width - 16));
+            int ch = Math.Min(needH + 20, Math.Max(240, wa.Height - 16));
+            ClientSize = new Size(cw, ch);
+            Left = wa.Left + Math.Max(0, (wa.Width - Width) / 2);
+            Top = wa.Top + Math.Max(0, (wa.Height - Height) / 2);
         }
 
         // Ctrl+Alt+P 常被输入法/词典类软件占用，依次退到 Ctrl+Alt+Shift+P、Ctrl+Alt+S
@@ -3004,7 +3121,7 @@ namespace ScreenCurtainTool
                 Microsoft.Win32.SystemEvents.PowerModeChanged -= SystemEvents_PowerModeChanged;
                 Microsoft.Win32.SystemEvents.TimeChanged -= SystemEvents_TimeChanged;
             }
-            catch { }
+            catch (Exception ex) { Program.LogOnce("系统事件:退订失败", ex); }
             if (tray != null) tray.Visible = false;
             base.OnFormClosing(e);
         }
@@ -3066,7 +3183,7 @@ namespace ScreenCurtainTool
         private static void Main(string[] args)
         {
             try { Native.SetProcessDPIAware(); }
-            catch { }
+            catch (Exception ex) { Program.LogOnce("DPI:SetProcessDPIAware 失败", ex); }
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -3123,7 +3240,7 @@ namespace ScreenCurtainTool
                 catch (Exception ex)
                 {
                     try { File.WriteAllText(Path.Combine(Application.StartupPath, "snapshot-error.txt"), ex.ToString()); }
-                    catch { }
+                    catch (Exception ex2) { Program.LogOnce("快照:写错误信息失败", ex2); }
                     Environment.Exit(1);
                 }
                 Environment.Exit(0);
@@ -3171,7 +3288,7 @@ namespace ScreenCurtainTool
                 if (showPanelMessage != 0)
                     Native.PostMessage(Native.HWND_BROADCAST, showPanelMessage, IntPtr.Zero, IntPtr.Zero);
             }
-            catch { }
+            catch (Exception ex) { Program.LogOnce("单实例:广播唤面板失败", ex); }
 
             try { instanceMutex.Dispose(); } catch { }
             instanceMutex = null;
@@ -3185,6 +3302,44 @@ namespace ScreenCurtainTool
             try { instanceMutex.Dispose(); } catch { }
             instanceMutex = null;
         }
+
+        /// <summary>
+        /// 分级日志：不算崩溃、但“失败得会让人莫名其妙”的地方走这里。
+        /// 同一个标签在一次运行里只记一次（定时器里也不会刷爆磁盘），
+        /// 平时不打扰用户，出问题时 %APPDATA%\电脑幕布\diagnostics.log 里有据可查。
+        /// </summary>
+        internal static void LogOnce(string tag, Exception ex)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(tag)) tag = "未分类";
+                lock (tracedTags)
+                {
+                    if (!tracedTags.Add(tag)) return;
+                }
+
+                string dir = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "电脑幕布");
+                if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
+
+                string path = System.IO.Path.Combine(dir, "diagnostics.log");
+                try
+                {
+                    System.IO.FileInfo fi = new System.IO.FileInfo(path);
+                    if (fi.Exists && fi.Length > 64 * 1024) System.IO.File.Delete(path);
+                }
+                catch { /* 日志自身失败时不再记录，避免递归 */ }
+
+                System.IO.File.AppendAllText(path,
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  [" + tag + "]  "
+                    + (ex == null ? "(没有异常对象)" : ex.GetType().Name + ": " + ex.Message) + "\r\n",
+                    System.Text.Encoding.UTF8);
+            }
+            catch { /* 日志自身失败时不再记录，避免递归 */ }
+        }
+
+        private static readonly System.Collections.Generic.HashSet<string> tracedTags =
+            new System.Collections.Generic.HashSet<string>();
 
         /// <summary>崩溃日志：只留最近 64KB，避免无限长大</summary>
         internal static void LogCrash(Exception ex, string source)
@@ -3201,14 +3356,14 @@ namespace ScreenCurtainTool
                     System.IO.FileInfo fi = new System.IO.FileInfo(path);
                     if (fi.Exists && fi.Length > 64 * 1024) System.IO.File.Delete(path);
                 }
-                catch { }
+                catch { /* 日志自身失败时不再记录，避免递归 */ }
 
                 System.IO.File.AppendAllText(path,
                     "==== " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  [" + source + "] ====\r\n"
                     + (ex == null ? "(没有异常对象)" : ex.ToString()) + "\r\n\r\n",
                     System.Text.Encoding.UTF8);
             }
-            catch { }
+            catch { /* 日志自身失败时不再记录，避免递归 */ }
         }
     }
 }
