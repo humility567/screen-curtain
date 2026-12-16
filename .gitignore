@@ -11,3 +11,7 @@ bin/
 
 # 临时
 *.tmp
+
+# 自检产物
+自检报告.txt
+panel-preview.png

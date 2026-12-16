@@ -12,1329 +12,8 @@ using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-// 之前 exe 的文件版本一直是 0.0.0.0、描述为空，资源管理器属性里看不出这是什么。
-[assembly: System.Reflection.AssemblyTitle("电脑幕布")]
-[assembly: System.Reflection.AssemblyDescription("遮屏幕布 + 整点提醒")]
-[assembly: System.Reflection.AssemblyProduct("电脑幕布")]
-[assembly: System.Reflection.AssemblyVersion("1.9.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.9.2.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.9.2")]
-[assembly: System.Reflection.AssemblyCopyright("MIT License")]
-
 namespace ScreenCurtainTool
 {
-    internal static class Native
-    {
-        public const int WS_EX_TRANSPARENT = 0x00000020;
-        public const int WS_EX_TOOLWINDOW = 0x00000080;
-        public const int WS_EX_LAYERED = 0x00080000;
-        public const int WS_EX_NOACTIVATE = 0x08000000;
-        public const int GWL_EXSTYLE = -20;
-
-        public const uint LWA_ALPHA = 0x00000002;
-
-        public const int WM_HOTKEY = 0x0312;
-        public const uint MOD_ALT = 0x0001;
-        public const uint MOD_CONTROL = 0x0002;
-        public const uint MOD_SHIFT = 0x0004;
-        public const uint MOD_NOREPEAT = 0x4000;
-
-        public const uint SWP_NOSIZE = 0x0001;
-        public const uint SWP_NOMOVE = 0x0002;
-        public const uint SWP_NOZORDER = 0x0004;
-        public const uint SWP_NOACTIVATE = 0x0010;
-        public const uint SWP_FRAMECHANGED = 0x0020;
-        public const uint GW_OWNER = 4;
-
-        // 让窗口不进入屏幕截图/录屏（Windows 10 2004+）
-        public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
-
-        public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
-        public static readonly IntPtr HWND_BROADCAST = new IntPtr(0xffff);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern bool SetLayeredWindowAttributes(IntPtr hWnd, uint crKey, byte bAlpha, uint dwFlags);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
-
-        [DllImport("user32.dll")]
-        public static extern bool SetProcessDPIAware();
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
-
-        [DllImport("user32.dll")]
-        public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
-
-        public const int SW_RESTORE = 9;
-        public const int SW_HIDE = 0;
-
-        [DllImport("user32.dll")]
-        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
-        [StructLayout(LayoutKind.Sequential)]
-        public struct RECT
-        {
-            public int Left;
-            public int Top;
-            public int Right;
-            public int Bottom;
-        }
-
-        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-
-        [DllImport("user32.dll")]
-        public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
-
-        [DllImport("user32.dll")]
-        public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-
-        [DllImport("user32.dll")]
-        public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
-
-        [DllImport("user32.dll")]
-        public static extern bool IsWindowVisible(IntPtr hWnd);
-
-        [DllImport("user32.dll")]
-        public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-
-        [DllImport("user32.dll", CharSet = CharSet.Auto)]
-        public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
-
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        public static extern int RegisterWindowMessage(string lpString);
-
-        // Windows 10 1607+；老系统没有这个导出，调用处必须兜住
-        [DllImport("user32.dll")]
-        public static extern uint GetDpiForWindow(IntPtr hWnd);
-
-        public const uint GW_HWNDPREV = 3;
-    }
-
-    /// <summary>
-    /// 自绘用的 DPI 换算。WinForms 只会按 DPI 缩放控件的 Bounds 和 Point 字号，
-    /// OnPaint 里那些硬编码像素（分割线、色条、九宫格间距……）不会跟着变，
-    /// 所以统一按“窗口当前实际 DPI / 96”算一遍。100% 缩放下结果与原值完全一致。
-    /// </summary>
-    internal static class Ui
-    {
-        public static float ScaleOf(Control c)
-        {
-            if (c != null && c.IsHandleCreated)
-            {
-                try
-                {
-                    uint dpi = Native.GetDpiForWindow(c.Handle);
-                    if (dpi > 0) return dpi / 96f;
-                }
-                catch (Exception ex) { Program.LogOnce("DPI:GetDpiForWindow 不可用（老系统）", ex); }
-            }
-            return 1f;
-        }
-
-        public static int Px(Graphics g, float value)
-        {
-            float s = g == null ? 1f : g.DpiX / 96f;
-            int v = (int)Math.Round(value * s);
-            if (v < 1 && value > 0) v = 1;
-            return v;
-        }
-    }
-
-    internal class CurtainSettings
-    {
-        public Color CurtainColor = Color.Black;
-        public int Transparency = 25;      // 0 - 95，数值越大越透明
-        public string ScreenKey = "ALL";   // "ALL" 或显示器设备名
-        public bool ShowClock = true;
-        public bool ShowSeconds = true;
-        public bool ShowHint = true;
-        public bool ClickThrough = true;
-        public int ClockPos = 4;           // 0-8，九宫格：左上 … 右下
-        public int TimeScale = 100;        // 幕布时钟字号百分比，50 - 200
-        public int ReminderTimeScale = 100; // 整点提醒字号百分比，50 - 200；与幕布时钟分开
-        public bool ReminderShowSeconds = false; // 整点提醒是否显示秒
-
-        // 整点提醒
-        public bool ReminderOn = false;    // 每到整点弹一次提醒
-        public bool ReminderChime = false; // 提醒时放一段钢琴三音
-        public int ReminderSeconds = 7;    // 提醒从出现到完全消失的秒数（全程匀速淡出）
-        public int ReminderOpacity = 88;   // 提醒幕布浓度，10 - 100，越大越不透明
-        public string ReminderScreenKey = ""; // "ALL" 或显示器设备名；空 = 跟随幕布的显示屏幕
-        public Color ReminderColor = Color.Empty; // 提醒幕布自己的颜色；Empty = 尚未初始化，取幕布颜色
-    }
-
-    /// <summary>九宫格位置换算 + 时钟绘制，幕布和预览共用同一套逻辑</summary>
-    internal static class ClockRenderer
-    {
-        public static string Text(CurtainSettings s)
-        {
-            return s.ShowSeconds ? DateTime.Now.ToString("HH:mm:ss") : DateTime.Now.ToString("HH:mm");
-        }
-
-        public static StringAlignment Horizontal(int pos)
-        {
-            int col = pos % 3;
-            if (col == 0) return StringAlignment.Near;
-            if (col == 1) return StringAlignment.Center;
-            return StringAlignment.Far;
-        }
-
-        public static StringAlignment Vertical(int pos)
-        {
-            int row = pos / 3;
-            if (row == 0) return StringAlignment.Near;
-            if (row == 1) return StringAlignment.Center;
-            return StringAlignment.Far;
-        }
-
-        public static Font CreateFont(float pixelSize)
-        {
-            return new Font("Segoe UI", pixelSize, FontStyle.Bold, GraphicsUnit.Pixel);
-        }
-
-        /// <summary>font 由调用方持有并复用：幕布每秒重绘时不重复创建 GDI 字体句柄</summary>
-        public static void DrawClock(Graphics g, RectangleF area, CurtainSettings s, Font font, float marginX, float marginY)
-        {
-            string text = Text(s);
-            bool dark = IsDark(s.CurtainColor);
-
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            using (StringFormat sf = new StringFormat())
-            {
-                sf.Alignment = Horizontal(s.ClockPos);
-                sf.LineAlignment = Vertical(s.ClockPos);
-                sf.FormatFlags = StringFormatFlags.NoWrap;
-
-                RectangleF rect = new RectangleF(
-                    area.X + marginX,
-                    area.Y + marginY,
-                    Math.Max(1f, area.Width - marginX * 2f),
-                    Math.Max(1f, area.Height - marginY * 2f));
-
-                RectangleF shadowRect = rect;
-                shadowRect.Offset(0, Math.Max(2f, font.Size * 0.03f));
-
-                using (SolidBrush shadow = new SolidBrush(dark ? Color.FromArgb(70, 0, 0, 0) : Color.FromArgb(60, 255, 255, 255)))
-                {
-                    g.DrawString(text, font, shadow, shadowRect, sf);
-                }
-                using (SolidBrush fore = new SolidBrush(dark ? Color.White : Color.Black))
-                {
-                    g.DrawString(text, font, fore, rect, sf);
-                }
-            }
-        }
-
-        public static bool IsDark(Color c)
-        {
-            double luminance = (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255.0;
-            return luminance < 0.55;
-        }
-
-        public static GraphicsPath RoundedRect(Rectangle r, int radius)
-        {
-            GraphicsPath path = new GraphicsPath();
-            int d = radius * 2;
-            if (d <= 0)
-            {
-                path.AddRectangle(r);
-                return path;
-            }
-            path.AddArc(r.X, r.Y, d, d, 180, 90);
-            path.AddArc(r.Right - d - 1, r.Y, d, d, 270, 90);
-            path.AddArc(r.Right - d - 1, r.Bottom - d - 1, d, d, 0, 90);
-            path.AddArc(r.X, r.Bottom - d - 1, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-    }
-
-    internal class CurtainForm : Form
-    {
-        private readonly CurtainSettings settings;
-        private readonly Timer clockTimer;
-
-        // 重绘只在“文字真的变了”的那一帧发生，所以这些资源可以一直复用，不必每帧重建
-        private string lastClockText = "";
-        private SolidBrush bgBrush;
-        private Font clockFont;
-        private float clockFontSize;
-
-        /// <summary>鼠标穿透关闭时，右键幕布发出求救：请面板撤掉所有幕布</summary>
-        public event EventHandler RescueRequested;
-
-        public CurtainForm(Screen screen, CurtainSettings settings)
-        {
-            this.settings = settings;
-
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-            FormBorderStyle = FormBorderStyle.None;
-            StartPosition = FormStartPosition.Manual;
-            Bounds = screen.Bounds;
-            TopMost = true;
-            ShowInTaskbar = false;
-            BackColor = settings.CurtainColor;
-            Cursor = Cursors.Default;
-
-            clockTimer = new Timer();
-            clockTimer.Tick += clockTimer_Tick;
-            lastClockText = ClockRenderer.Text(settings);
-            RestartClockTimer();
-        }
-
-        /// <summary>
-        /// 旧版固定 200ms 重绘整屏，只显示时分时也每秒刷 5 次，纯属白烧显卡。
-        /// 现在按“显示内容什么时候会变”来排下一次重绘：显示秒 → 对齐到下一个整秒，
-        /// 只显示时分 → 对齐到下一分钟，不显示时钟 → 完全不排（提示文字是静态的）。
-        /// </summary>
-        private void RestartClockTimer()
-        {
-            clockTimer.Stop();
-            if (!settings.ShowClock) return;
-
-            DateTime now = DateTime.Now;
-            int due = 1000 - now.Millisecond;
-            if (!settings.ShowSeconds) due = (60 - now.Second) * 1000 - now.Millisecond;
-            if (due < 60) due = 60;   // 贴着边界时别原地空转，让这一帧稍晚一点到
-            clockTimer.Interval = due;
-            clockTimer.Start();
-        }
-
-        private void clockTimer_Tick(object sender, EventArgs e)
-        {
-            RestartClockTimer();
-
-            string text = ClockRenderer.Text(settings);
-            if (text == lastClockText) return;
-            lastClockText = text;
-            Invalidate();
-        }
-
-        /// <summary>设置改了（开关时钟、时分/时分秒、字号、穿透）后重新排节拍并整屏刷一次</summary>
-        public void ApplyClock()
-        {
-            RestartClockTimer();
-            lastClockText = ClockRenderer.Text(settings);
-            Invalidate();
-        }
-
-        protected override bool ShowWithoutActivation
-        {
-            get { return true; }
-        }
-
-        private const int WM_DPICHANGED = 0x02E0;
-
-        /// <summary>
-        /// 换屏或改缩放后，WinForms 会按系统建议的矩形调整窗口大小；
-        /// 幕布必须始终严格铺满整块屏，所以拿到消息后按屏幕重铺一次。
-        /// </summary>
-        protected override void WndProc(ref Message m)
-        {
-            base.WndProc(ref m);
-            if (m.Msg != WM_DPICHANGED || !IsHandleCreated) return;
-            try
-            {
-                Screen sc = Screen.FromHandle(Handle);
-                if (sc != null && Bounds != sc.Bounds) Bounds = sc.Bounds;
-            }
-            catch (Exception ex) { Program.LogOnce("幕布:WM_DPICHANGED 重置边界失败", ex); }
-            ApplyClock();
-        }
-
-        protected override void OnMouseUp(MouseEventArgs e)
-        {
-            base.OnMouseUp(e);
-            // 只有鼠标穿透关闭时幕布才收得到鼠标事件：右键 = 应急撤掉幕布
-            if (!settings.ClickThrough && e.Button == MouseButtons.Right && RescueRequested != null)
-            {
-                RescueRequested(this, EventArgs.Empty);
-            }
-        }
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                CreateParams cp = base.CreateParams;
-                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE;
-                // 基类构造期间 settings 尚未赋值，需要判空
-                if (settings != null && settings.ClickThrough) cp.ExStyle |= Native.WS_EX_TRANSPARENT;
-                return cp;
-            }
-        }
-
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            ApplyAlpha();
-            // 截图/录屏里不出现幕布，看到的是幕布下面的真实内容
-            try { Native.SetWindowDisplayAffinity(Handle, Native.WDA_EXCLUDEFROMCAPTURE); } catch { }
-        }
-
-        public void ApplyAlpha()
-        {            int t = settings.Transparency;
-            if (t < 0) t = 0;
-            if (t > 95) t = 95;
-            byte alpha = (byte)Math.Round(255.0 * (100 - t) / 100.0);
-            if (alpha < 1) alpha = 1;
-            Native.SetLayeredWindowAttributes(Handle, 0, alpha, Native.LWA_ALPHA);
-        }
-
-        public void ApplyColor()
-        {
-            BackColor = settings.CurtainColor;
-            Invalidate();
-        }
-
-        public void ApplyClickThrough()
-        {
-            int ex = Native.GetWindowLong(Handle, Native.GWL_EXSTYLE);
-            if (settings.ClickThrough) ex |= Native.WS_EX_TRANSPARENT;
-            else ex &= ~Native.WS_EX_TRANSPARENT;
-            Native.SetWindowLong(Handle, Native.GWL_EXSTYLE, ex);
-            Native.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0,
-                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_FRAMECHANGED);
-        }
-
-        /// <summary>
-        /// 重新压回置顶层。TopMost 只是“置顶层”而不是绝对最上面，
-        /// 别的置顶窗口后来创建/抬起时仍可能跑到幕布上面，所以需要定时校准。
-        /// </summary>
-        public void RaiseTopMost()
-        {
-            if (!IsHandleCreated) return;
-            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
-                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
-        }
-
-        private SolidBrush BackgroundBrush
-        {
-            get
-            {
-                if (bgBrush == null || bgBrush.Color.ToArgb() != settings.CurtainColor.ToArgb())
-                {
-                    if (bgBrush != null) bgBrush.Dispose();
-                    bgBrush = new SolidBrush(settings.CurtainColor);
-                }
-                return bgBrush;
-            }
-        }
-
-        private Font ClockFont(float pixelSize)
-        {
-            if (clockFont == null || Math.Abs(clockFontSize - pixelSize) > 0.5f)
-            {
-                if (clockFont != null) clockFont.Dispose();
-                clockFont = ClockRenderer.CreateFont(pixelSize);
-                clockFontSize = pixelSize;
-            }
-            return clockFont;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.FillRectangle(BackgroundBrush, ClientRectangle);
-
-            if (settings.ShowClock)
-            {
-                float scale = Math.Max(0.5f, Math.Min(2f, settings.TimeScale / 100f));
-                float size = Math.Max(36f, ClientSize.Height / 8f) * scale;
-                ClockRenderer.DrawClock(g, new RectangleF(0, 0, ClientSize.Width, ClientSize.Height), settings,
-                    ClockFont(size), ClientSize.Width * 0.05f, ClientSize.Height * 0.08f);
-            }
-
-            // 鼠标穿透关闭时即使关了快捷键提示，也要保留“右键撤掉”的救命提示
-            if (settings.ShowHint || !settings.ClickThrough) DrawHint(g);
-        }
-
-        private void DrawHint(Graphics g)
-        {
-            float size = Math.Max(13f, ClientSize.Height / 160f);
-            float bandHeight = Math.Max(60f, size * 4f);
-            bool clockAtBottomCenter = settings.ShowClock && settings.ClockPos == 7;
-            float y = clockAtBottomCenter ? 0 : ClientSize.Height - bandHeight;
-            bool dark = ClockRenderer.IsDark(settings.CurtainColor);
-            string text = settings.ClickThrough
-                ? "Ctrl+Alt+B 显示 / 隐藏幕布      Ctrl+Alt+Q 退出"
-                : "右键幕布可撤掉      Ctrl+Alt+B 显示 / 隐藏幕布      Ctrl+Alt+Q 退出";
-
-            using (Font font = new Font("Microsoft YaHei UI", size, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (StringFormat sf = new StringFormat())
-            {
-                sf.Alignment = StringAlignment.Center;
-                sf.LineAlignment = StringAlignment.Center;
-                RectangleF rect = new RectangleF(0, y, ClientSize.Width, bandHeight);
-                using (SolidBrush fore = new SolidBrush(dark ? Color.FromArgb(70, 255, 255, 255) : Color.FromArgb(75, 0, 0, 0)))
-                {
-                    g.DrawString(text, font, fore, rect, sf);
-                }
-            }
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-            {
-                if (clockTimer != null) clockTimer.Dispose();
-                if (clockFont != null) clockFont.Dispose();
-                if (bgBrush != null) bgBrush.Dispose();
-            }
-            base.Dispose(disposing);
-        }
-    }
-
-    /// <summary>面板内的实时预览：既是效果预览，也是时钟位置的点击选择器</summary>
-    internal class CurtainPreview : Control
-    {
-        private readonly CurtainSettings settings;
-        private int hoverCell = -1;
-
-        public event EventHandler PositionPicked;
-
-        public CurtainPreview(CurtainSettings settings)
-        {
-            this.settings = settings;
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-            BackColor = Color.FromArgb(248, 248, 248);
-            Cursor = Cursors.Hand;
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            int cell = CellAt(e.X, e.Y);
-            if (cell != hoverCell)
-            {
-                hoverCell = cell;
-                Invalidate();
-            }
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            base.OnMouseLeave(e);
-            if (hoverCell != -1)
-            {
-                hoverCell = -1;
-                Invalidate();
-            }
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            base.OnMouseDown(e);
-            int cell = CellAt(e.X, e.Y);
-            if (cell < 0) return;
-            settings.ClockPos = cell;
-            Invalidate();
-            if (PositionPicked != null) PositionPicked(this, EventArgs.Empty);
-        }
-
-        private int CellAt(int x, int y)
-        {
-            if (Width <= 0 || Height <= 0) return -1;
-            int col = x < Width / 3 ? 0 : (x < Width * 2 / 3 ? 1 : 2);
-            int row = y < Height / 3 ? 0 : (y < Height * 2 / 3 ? 1 : 2);
-            return row * 3 + col;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (GraphicsPath path = ClockRenderer.RoundedRect(r, Ui.Px(g, 8)))
-            {
-                using (LinearGradientBrush backdrop = new LinearGradientBrush(r, Color.FromArgb(32, 74, 122), Color.FromArgb(14, 34, 58), 90f))
-                {
-                    g.FillPath(backdrop, path);
-                }
-
-                int alpha = (int)Math.Round(255.0 * (100 - settings.Transparency) / 100.0);
-                if (alpha < 1) alpha = 1;
-                if (alpha > 255) alpha = 255;
-                using (SolidBrush overlay = new SolidBrush(Color.FromArgb(alpha, settings.CurtainColor)))
-                {
-                    g.FillPath(overlay, path);
-                }
-
-                using (Pen border = new Pen(Color.FromArgb(214, 214, 214)))
-                {
-                    g.DrawPath(border, path);
-                }
-            }
-
-            // 当前选中的九宫格区域 + 悬停高亮
-            Rectangle selected = CellRect(settings.ClockPos);
-            using (SolidBrush fill = new SolidBrush(Color.FromArgb(22, 0, 120, 212)))
-            {
-                g.FillRectangle(fill, Rectangle.Inflate(selected, -3, -3));
-            }
-            if (hoverCell >= 0 && hoverCell != settings.ClockPos)
-            {
-                Rectangle hover = CellRect(hoverCell);
-                using (SolidBrush fill = new SolidBrush(Color.FromArgb(24, 255, 255, 255)))
-                {
-                    g.FillRectangle(fill, Rectangle.Inflate(hover, -1, -1));
-                }
-            }
-
-            if (settings.ShowClock)
-            {
-                float scale = Math.Max(0.5f, Math.Min(2f, settings.TimeScale / 100f));
-                float fontSize = Math.Max(15f, Height * 0.20f) * scale;
-                using (Font f = ClockRenderer.CreateFont(fontSize))
-                {
-                    ClockRenderer.DrawClock(g, new RectangleF(0, 0, Width, Height), settings,
-                        f, Width * 0.055f, Height * 0.09f);
-                }
-            }
-        }
-
-        private Rectangle CellRect(int pos)
-        {
-            int col = pos % 3;
-            int row = pos / 3;
-            int cw = Width / 3;
-            int ch = Height / 3;
-            return new Rectangle(col * cw, row * ch, col == 2 ? Width - cw * 2 : cw, row == 2 ? Height - ch * 2 : ch);
-        }
-    }
-
-    /// <summary>九宫格位置选择控件</summary>
-    internal class PositionPad : Control
-    {
-        private int selected = 4;
-
-        // 这两个值原来写死成 16 / 4，高 DPI 下命中区和绘制会一起错位，改成按 DPI 现算
-        private int captionHeight = 16;
-        private int cellGap = 4;
-
-        public string Caption = "";
-
-        public event EventHandler SelectedChanged;
-
-        public PositionPad()
-        {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-            BackColor = Color.FromArgb(248, 248, 248);
-            Cursor = Cursors.Hand;
-        }
-
-        public int Selected
-        {
-            get { return selected; }
-            set
-            {
-                if (selected == value) return;
-                selected = value;
-                Invalidate();
-                if (SelectedChanged != null) SelectedChanged(this, EventArgs.Empty);
-            }
-        }
-
-        private void UpdateMetrics()
-        {
-            float s = Ui.ScaleOf(this);
-            captionHeight = Math.Max(10, (int)Math.Round(16 * s));
-            cellGap = Math.Max(2, (int)Math.Round(4 * s));
-        }
-
-        private int CellAt(int x, int y)
-        {
-            UpdateMetrics();
-            int cw = (Width - cellGap * 2) / 3;
-            int ch = (Height - captionHeight - cellGap * 2) / 3;
-            int gy = Math.Max(0, y - captionHeight);
-            int col = x / Math.Max(1, cw + cellGap);
-            int row = gy / Math.Max(1, ch + cellGap);
-            if (col > 2) col = 2;
-            if (row > 2) row = 2;
-            return row * 3 + col;
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            base.OnMouseDown(e);
-            Selected = CellAt(e.X, e.Y);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            UpdateMetrics();
-
-            if (!string.IsNullOrEmpty(Caption))
-            {
-                using (Font f = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point))
-                {
-                    TextRenderer.DrawText(g, Caption, f,
-                        new Rectangle(0, 0, Width, captionHeight),
-                        Color.FromArgb(110, 110, 110), TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-                }
-            }
-
-            int cw = (Width - cellGap * 2) / 3;
-            int ch = (Height - captionHeight - cellGap * 2) / 3;
-
-            for (int row = 0; row < 3; row++)
-            {
-                for (int col = 0; col < 3; col++)
-                {
-                    int idx = row * 3 + col;
-                    Rectangle cell = new Rectangle(col * (cw + cellGap), captionHeight + row * (ch + cellGap), cw, ch);
-                    bool isSelected = idx == selected;
-
-                    using (GraphicsPath path = ClockRenderer.RoundedRect(cell, Ui.Px(g, 4)))
-                    using (SolidBrush fill = new SolidBrush(isSelected ? Color.FromArgb(0, 120, 212) : Color.FromArgb(233, 233, 233)))
-                    using (Pen pen = new Pen(isSelected ? Color.FromArgb(0, 120, 212) : Color.FromArgb(208, 208, 208)))
-                    {
-                        g.FillPath(fill, path);
-                        g.DrawPath(pen, path);
-                    }
-
-                    int dot = isSelected ? Ui.Px(g, 6) : Ui.Px(g, 4);
-                    using (SolidBrush dotBrush = new SolidBrush(isSelected ? Color.White : Color.FromArgb(146, 146, 146)))
-                    {
-                        g.FillEllipse(dotBrush, cell.X + (cell.Width - dot) / 2f, cell.Y + (cell.Height - dot) / 2f, dot, dot);
-                    }
-                }
-            }
-        }
-    }
-
-    internal class ScreenChoice
-    {
-        public string Key;
-        public string Text;
-
-        public ScreenChoice(string key, string text)
-        {
-            Key = key;
-            Text = text;
-        }
-
-        public override string ToString()
-        {
-            return Text;
-        }
-    }
-
-    /// <summary>把用户的设置记在 %APPDATA%\电脑幕布\settings.ini，下次打开沿用</summary>
-    internal static class SettingsStore
-    {
-        /// <summary>上一次写盘失败的原因；成功后置回 null。面板据此给用户弹一次提示。</summary>
-        internal static string LastSaveError;
-
-        private static string FilePath
-        {
-            get
-            {
-                string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "电脑幕布");
-                return System.IO.Path.Combine(dir, "settings.ini");
-            }
-        }
-
-        public static void Load(CurtainSettings s)
-        {
-            try
-            {
-                if (!System.IO.File.Exists(FilePath)) return;
-                string[] lines = System.IO.File.ReadAllLines(FilePath);
-                for (int i = 0; i < lines.Length; i++)
-                {
-                    string line = lines[i];
-                    int idx = line.IndexOf('=');
-                    if (idx <= 0) continue;
-                    string k = line.Substring(0, idx).Trim();
-                    string v = line.Substring(idx + 1).Trim();
-                    switch (k)
-                    {
-                        case "Color": s.CurtainColor = ParseColor(v, s.CurtainColor); break;
-                        case "Transparency":
-                            {
-                                int t;
-                                if (int.TryParse(v, out t)) s.Transparency = Math.Max(0, Math.Min(95, t));
-                                break;
-                            }
-                        case "Screen": if (v.Length > 0) s.ScreenKey = v; break;
-                        case "ShowClock": s.ShowClock = v == "1"; break;
-                        case "ShowSeconds": s.ShowSeconds = v == "1"; break;
-                        case "ShowHint": s.ShowHint = v == "1"; break;
-                        case "ClickThrough": s.ClickThrough = v == "1"; break;
-                        case "ClockPos":
-                            {
-                                int p;
-                                if (int.TryParse(v, out p) && p >= 0 && p <= 8) s.ClockPos = p;
-                                break;
-                            }
-                        case "TimeScale":
-                            {
-                                int scale;
-                                if (int.TryParse(v, out scale)) s.TimeScale = Math.Max(50, Math.Min(200, scale));
-                                break;
-                            }
-                        case "ReminderTimeScale":
-                            {
-                                int scale;
-                                if (int.TryParse(v, out scale)) s.ReminderTimeScale = Math.Max(50, Math.Min(200, scale));
-                                break;
-                            }
-                        case "ReminderShowSeconds": s.ReminderShowSeconds = v == "1"; break;
-                        case "ReminderOn": s.ReminderOn = v == "1"; break;
-                        case "ReminderChime": s.ReminderChime = v == "1"; break;
-                        case "ReminderScreen": if (v.Length > 0) s.ReminderScreenKey = v; break;
-                        case "ReminderColor": s.ReminderColor = v.Length > 0 ? ParseColor(v, s.CurtainColor) : Color.Empty; break;
-                        case "ReminderSeconds":
-                            {
-                                int sec;
-                                if (int.TryParse(v, out sec) && sec >= 2 && sec <= 60) s.ReminderSeconds = sec;
-                                break;
-                            }
-                        case "ReminderOpacity":
-                            {
-                                int op;
-                                if (int.TryParse(v, out op)) s.ReminderOpacity = Math.Max(10, Math.Min(100, op));
-                                break;
-                            }
-                    }
-                }
-                // 老配置没有 ReminderScreen：默认跟随幕布的显示屏幕，保持原有行为
-                if (string.IsNullOrEmpty(s.ReminderScreenKey)) s.ReminderScreenKey = s.ScreenKey;
-                // 老配置没有 ReminderColor：第一次取当前幕布颜色作为提醒自己的颜色，之后两套颜色互不影响
-                if (s.ReminderColor.IsEmpty) s.ReminderColor = s.CurtainColor;
-            }
-            catch (Exception ex) { Program.LogOnce("配置:读取失败（已回退默认值）", ex); }
-        }
-
-        public static void Save(CurtainSettings s)
-        {
-            try
-            {
-                string dir = System.IO.Path.GetDirectoryName(FilePath);
-                if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
-                string[] lines = new string[]
-                {
-                    "Color=" + s.CurtainColor.R.ToString("X2") + s.CurtainColor.G.ToString("X2") + s.CurtainColor.B.ToString("X2"),
-                    "Transparency=" + s.Transparency,
-                    "Screen=" + s.ScreenKey,
-                    "ShowClock=" + (s.ShowClock ? "1" : "0"),
-                    "ShowSeconds=" + (s.ShowSeconds ? "1" : "0"),
-                    "ShowHint=" + (s.ShowHint ? "1" : "0"),
-                    "ClickThrough=" + (s.ClickThrough ? "1" : "0"),
-                    "ClockPos=" + s.ClockPos,
-                    "TimeScale=" + s.TimeScale,
-                    "ReminderTimeScale=" + s.ReminderTimeScale,
-                    "ReminderShowSeconds=" + (s.ReminderShowSeconds ? "1" : "0"),
-                    "ReminderOn=" + (s.ReminderOn ? "1" : "0"),
-                    "ReminderChime=" + (s.ReminderChime ? "1" : "0"),
-                    "ReminderScreen=" + s.ReminderScreenKey,
-                    "ReminderColor=" + (s.ReminderColor.IsEmpty ? "" : s.ReminderColor.R.ToString("X2") + s.ReminderColor.G.ToString("X2") + s.ReminderColor.B.ToString("X2")),
-                    "ReminderSeconds=" + s.ReminderSeconds,
-                    "ReminderOpacity=" + s.ReminderOpacity
-                };
-                // 先写临时文件再整体替换：中途断电/被杀进程时，宁可留着上一份完整配置，
-                // 也不要把 settings.ini 写成半截（否则下次启动会读到一堆默认值）。
-                string tmp = FilePath + ".tmp";
-                System.IO.File.WriteAllLines(tmp, lines, System.Text.Encoding.UTF8);
-                if (System.IO.File.Exists(FilePath)) System.IO.File.Replace(tmp, FilePath, null);
-                else System.IO.File.Move(tmp, FilePath);
-                LastSaveError = null;
-            }
-            catch (Exception ex)
-            {
-                // 写盘失败最坑：界面上看着改了，一重启全回默认值。留痕并由面板弹一次提示。
-                LastSaveError = ex.Message;
-                Program.LogOnce("配置:写入失败", ex);
-            }
-        }
-
-        private static Color ParseColor(string v, Color fallback)
-        {
-            try
-            {
-                int rgb = Convert.ToInt32(v, 16);
-                return Color.FromArgb((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
-            }
-            catch { return fallback; }
-        }
-    }
-
-    /// <summary>整点提醒用的全屏窗口：铺纯色 + 居中超大时分，不抢焦点、不吃鼠标</summary>
-    internal class ReminderForm : Form
-    {
-        private readonly Color shade;
-        private string timeText;
-        private readonly int timeScale;
-
-        public ReminderForm(Screen screen, Color shade, string timeText, int timeScale)
-        {
-            this.shade = shade;
-            this.timeText = timeText;
-            this.timeScale = Math.Max(50, Math.Min(200, timeScale));
-
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-            FormBorderStyle = FormBorderStyle.None;
-            StartPosition = FormStartPosition.Manual;
-            Bounds = screen.Bounds;
-            TopMost = true;
-            ShowInTaskbar = false;
-            BackColor = shade;
-            Cursor = Cursors.Default;
-        }
-
-        protected override bool ShowWithoutActivation { get { return true; } }
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                CreateParams cp = base.CreateParams;
-                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TRANSPARENT;
-                return cp;
-            }
-        }
-
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            // 整点提醒同样不进截图/录屏
-            try { Native.SetWindowDisplayAffinity(Handle, Native.WDA_EXCLUDEFROMCAPTURE); } catch { }
-        }
-
-        /// <summary>percent 为不透明度百分比，0 全透明，100 完全不透</summary>
-        public void SetOpacityPercent(int percent)
-        {
-            if (percent < 0) percent = 0;
-            if (percent > 100) percent = 100;
-            SetOpacityAlpha((int)Math.Round(255.0 * percent / 100.0));
-        }
-
-        /// <summary>直接设置 0-255 的图层 alpha，供淡出动画逐帧使用，避免百分比取整造成台阶</summary>
-        public void SetOpacityAlpha(int alpha)
-        {
-            if (alpha < 0) alpha = 0;
-            if (alpha > 255) alpha = 255;
-            Native.SetLayeredWindowAttributes(Handle, 0, (byte)alpha, Native.LWA_ALPHA);
-        }
-
-        public void SetTimeText(string text)
-        {
-            if (text == timeText) return;
-            timeText = text;
-            Invalidate();
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-
-            using (SolidBrush bg = new SolidBrush(shade))
-            {
-                g.FillRectangle(bg, ClientRectangle);
-            }
-
-            bool dark = ClockRenderer.IsDark(shade);
-            float size = Math.Min(ClientSize.Height * 0.36f, ClientSize.Width * 0.155f);
-            if (size < 48f) size = 48f;
-            size *= timeScale / 100f;
-            // 放大后仍要保证时间不会横向溢出屏幕；带秒时字符更多，上限更保守
-            float maxSize = ClientSize.Width * (timeText.Length > 5 ? 0.20f : 0.30f);
-            if (size > maxSize) size = maxSize;
-
-            using (Font font = new Font("Segoe UI", size, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (StringFormat sf = new StringFormat())
-            using (SolidBrush fore = new SolidBrush(dark ? Color.White : Color.Black))
-            {
-                sf.Alignment = StringAlignment.Center;
-                sf.LineAlignment = StringAlignment.Center;
-                RectangleF area = new RectangleF(0f, 0f, ClientSize.Width, ClientSize.Height);
-                g.DrawString(timeText, font, fore, area, sf);
-            }
-        }
-    }
-
-    /// <summary>提示音：内存里合成一段钢琴三音下行（E4→C4→A3，A2 垫底），不依赖外部音频文件</summary>
-    internal static class Chime
-    {
-        private const int Rate = 44100;
-        private const double Length = 5.6;
-        private const double PeakTarget = 0.130;
-        private static SoundPlayer player;
-
-        public static void Play()
-        {
-            try
-            {
-                if (player == null)
-                {
-                    MemoryStream ms = BuildWav();
-                    player = new SoundPlayer(ms);
-                    player.Load();
-                }
-                player.Play();
-            }
-            catch (Exception ex) { Program.LogOnce("提示音:播放失败", ex); }
-        }
-
-        private static MemoryStream BuildWav()
-        {
-            int samples = (int)Math.Round(Rate * Length);
-            double[] buffer = new double[samples];
-
-            Note(buffer, 329.63, 0.00, 2.5, 1.00);  // E4
-            Note(buffer, 261.63, 0.34, 2.5, 0.95);  // C4
-            Note(buffer, 220.00, 0.68, 2.8, 0.92);  // A3
-            Note(buffer, 110.00, 0.72, 3.2, 0.55);  // A2 垫底
-
-            Echo(buffer, 0.18, 0.26);
-            Echo(buffer, 0.36, 0.15);
-            Echo(buffer, 0.55, 0.08);
-
-            double peak = 0.0;
-            for (int i = 0; i < samples; i++)
-            {
-                double v = Math.Abs(buffer[i]);
-                if (v > peak) peak = v;
-            }
-            double gain = peak > 0.0001 ? PeakTarget / peak : 0.0;
-            if (gain > 1.0) gain = 1.0;
-
-            MemoryStream ms = new MemoryStream();
-            BinaryWriter w = new BinaryWriter(ms);
-            int dataBytes = samples * 2;
-            Tag(w, "RIFF");
-            w.Write(36 + dataBytes);
-            Tag(w, "WAVE");
-            Tag(w, "fmt ");
-            w.Write(16);
-            w.Write((short)1);
-            w.Write((short)1);
-            w.Write(Rate);
-            w.Write(Rate * 2);
-            w.Write((short)2);
-            w.Write((short)16);
-            Tag(w, "data");
-            w.Write(dataBytes);
-
-            for (int i = 0; i < samples; i++)
-            {
-                double v = buffer[i] * gain;
-                if (v > 1.0) v = 1.0;
-                if (v < -1.0) v = -1.0;
-                short s = (short)Math.Round(v * 32767.0);
-                w.Write(s);
-            }
-
-            w.Flush();
-            ms.Position = 0;
-            return ms;
-        }
-
-        private static void Tag(BinaryWriter w, string fourcc)
-        {
-            w.Write(System.Text.Encoding.ASCII.GetBytes(fourcc));
-        }
-
-        private static void Note(double[] buffer, double freq, double start, double ring, double volume)
-        {
-            int begin = (int)Math.Round(start * Rate);
-            int count = (int)Math.Round(ring * Rate);
-            double[] gains = new double[] { 1.00, 0.40, 0.19, 0.10, 0.05 };
-            double[] decays = new double[] { 0.58, 1.30, 2.05, 2.85, 3.70 };
-
-            for (int h = 0; h < gains.Length; h++)
-            {
-                double f = freq * (h + 1);
-                if (f > Rate / 2.2) break;
-                double amp = volume * gains[h];
-                for (int i = 0; i < count; i++)
-                {
-                    int idx = begin + i;
-                    if (idx < 0 || idx >= buffer.Length) continue;
-                    double t = (double)i / Rate;
-                    double attack = Math.Min(1.0, t / 0.006);
-                    double env = attack * Math.Exp(-t / decays[h]);
-                    buffer[idx] += amp * env * Math.Sin(2.0 * Math.PI * f * t);
-                }
-            }
-        }
-
-        private static void Echo(double[] buffer, double delay, double amount)
-        {
-            int offset = (int)Math.Round(delay * Rate);
-            for (int i = buffer.Length - 1; i >= offset; i--)
-            {
-                buffer[i] += buffer[i - offset] * amount;
-            }
-        }
-    }
-
-    /// <summary>一次提醒：出现即满浓度，随后从第一毫秒到消失全程同一个速度线性淡出，可同时覆盖多块屏</summary>
-    internal class ReminderSession
-    {
-        private readonly int opacityPercent;   // 不透明度百分比，来自整点提醒的独立浓度设置
-        private readonly int startAlpha;       // 起始 0-255 图层 alpha，淡出直接在这个值上做
-        private readonly int durationMs;       // 从出现到完全消失的总时长
-        private readonly bool showSeconds;
-        private string lastText;
-
-        private readonly List<ReminderForm> forms = new List<ReminderForm>();
-        private readonly Timer timer;
-        private readonly DateTime startedAt;
-        private bool closed;
-        private Timer cleanupTimer;
-
-        public DateTime ClosedAt { get; private set; }
-
-        public ReminderSession(IEnumerable<Screen> screens, Color color, string text, int seconds, int opacity, int timeScale, bool showSeconds)
-        {
-            durationMs = Math.Max(2, seconds) * 1000;
-            opacityPercent = Math.Max(10, Math.Min(100, opacity));
-            startAlpha = (int)Math.Round(255.0 * opacityPercent / 100.0);
-            this.showSeconds = showSeconds;
-            lastText = text;
-
-            foreach (Screen sc in screens)
-            {
-                ReminderForm f = new ReminderForm(sc, color, text, timeScale);
-                f.SetOpacityAlpha(0);   // 先把句柄建好并压到全透明，避免 Show 的第一帧闪满色
-                f.Show();
-                f.SetOpacityAlpha(startAlpha);   // 不做淡入，直接满浓度出现
-                forms.Add(f);
-            }
-
-            startedAt = DateTime.Now;
-            timer = new Timer();
-            timer.Interval = 15;
-            timer.Tick += Tick;
-            timer.Start();
-        }
-
-        public bool IsClosed { get { return closed; } }
-
-        public void RaiseTop()
-        {
-            for (int i = 0; i < forms.Count; i++)
-            {
-                try
-                {
-                    Native.SetWindowPos(forms[i].Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
-                        Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
-                }
-                catch (Exception ex) { Program.LogOnce("幕布:置顶失败", ex); }
-            }
-        }
-
-        public void Close()
-        {
-            if (closed) return;
-            closed = true;
-            ClosedAt = DateTime.Now;
-            try { timer.Stop(); timer.Dispose(); } catch { }
-            StopCleanupTimer();
-            HideForms();
-            DisposeForms();
-        }
-
-        /// <summary>淡出到 0 后先隐藏，留一帧给 DWM 提交透明状态，再销毁窗口；避免关窗瞬间闪一下</summary>
-        private void FinishFadeOut()
-        {
-            if (closed) return;
-            closed = true;
-            ClosedAt = DateTime.Now;
-            try { timer.Stop(); timer.Dispose(); } catch { }
-            HideForms();
-            if (cleanupTimer == null)
-            {
-                cleanupTimer = new Timer();
-                cleanupTimer.Interval = 80;
-                cleanupTimer.Tick += delegate
-                {
-                    StopCleanupTimer();
-                    DisposeForms();
-                };
-            }
-            cleanupTimer.Start();
-        }
-
-        private void StopCleanupTimer()
-        {
-            if (cleanupTimer == null) return;
-            try { cleanupTimer.Stop(); cleanupTimer.Dispose(); } catch { }
-            cleanupTimer = null;
-        }
-
-        private void HideForms()
-        {
-            for (int i = 0; i < forms.Count; i++)
-            {
-                try
-                {
-                    if (forms[i].IsHandleCreated) Native.ShowWindow(forms[i].Handle, Native.SW_HIDE);
-                }
-                catch (Exception ex) { Program.LogOnce("幕布:隐藏失败", ex); }
-            }
-        }
-
-        private void DisposeForms()
-        {
-            for (int i = 0; i < forms.Count; i++)
-            {
-                try { forms[i].Close(); forms[i].Dispose(); } catch { }
-            }
-            forms.Clear();
-        }
-
-        private void Tick(object sender, EventArgs e)
-        {
-            if (closed) return;
-            double t = (DateTime.Now - startedAt).TotalMilliseconds / durationMs;
-            if (t >= 1.0) { ApplyAlpha(0); FinishFadeOut(); return; }
-
-            if (showSeconds)
-            {
-                string nowText = DateTime.Now.ToString("HH:mm:ss");
-                if (nowText != lastText)
-                {
-                    lastText = nowText;
-                    for (int i = 0; i < forms.Count; i++)
-                    {
-                        try { forms[i].SetTimeText(nowText); } catch { }
-                    }
-                }
-            }
-
-            // 线性：起点到终点速度完全一致；直接用 0-255 alpha，避免百分比取整形成阶梯
-            int alpha = (int)Math.Round(startAlpha * (1.0 - t));
-            ApplyAlpha(alpha);
-        }
-
-        private void ApplyAlpha(int alpha)
-        {
-            for (int i = 0; i < forms.Count; i++)
-            {
-                try { forms[i].SetOpacityAlpha(alpha); } catch { }
-            }
-        }
-    }
-
-    /// <summary>带标题、强调色条和圆角描边的分组卡片，用来把不同功能分成清晰的层</summary>
-    internal class CardPanel : Panel
-    {
-        public string Title = "";
-        public string Subtitle = "";
-        public bool ShowHeader = true;
-        public Color Accent = Color.FromArgb(0, 120, 212);
-
-        public CardPanel()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            BackColor = Color.White;
-        }
-
-        protected override void OnResize(EventArgs e)
-        {
-            base.OnResize(e);
-            if (Width > 8 && Height > 8)
-            {
-                using (Graphics g = CreateGraphics())
-                using (GraphicsPath path = RoundedRect(new Rectangle(0, 0, Width, Height), Ui.Px(g, 8)))
-                {
-                    Region old = Region;
-                    Region = new Region(path);
-                    if (old != null) old.Dispose();
-                }
-            }
-        }
-
-        private static GraphicsPath RoundedRect(Rectangle r, int radius)
-        {
-            int d = radius * 2;
-            GraphicsPath path = new GraphicsPath();
-            path.AddArc(r.X, r.Y, d, d, 180, 90);
-            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-
-            int edge = Ui.Px(e.Graphics, 1);
-            int radius = Ui.Px(e.Graphics, 8);
-            using (GraphicsPath path = RoundedRect(new Rectangle(edge, edge, Width - edge * 2, Height - edge * 2), radius))
-            using (Pen pen = new Pen(Color.FromArgb(225, 225, 225)))
-            {
-                e.Graphics.DrawPath(pen, path);
-            }
-
-            if (!ShowHeader) return;
-
-            int lineY = Ui.Px(e.Graphics, 38);
-            using (Pen divider = new Pen(Color.FromArgb(238, 238, 238)))
-            {
-                e.Graphics.DrawLine(divider, Ui.Px(e.Graphics, 16), lineY, Width - Ui.Px(e.Graphics, 17), lineY);
-            }
-
-            using (SolidBrush accent = new SolidBrush(Accent))
-            {
-                e.Graphics.FillRectangle(accent, Ui.Px(e.Graphics, 16), Ui.Px(e.Graphics, 15),
-                    Ui.Px(e.Graphics, 3), Ui.Px(e.Graphics, 16));
-            }
-
-            using (Font titleFont = new Font("Microsoft YaHei UI", 10.5F, FontStyle.Bold, GraphicsUnit.Point))
-            using (SolidBrush titleBrush = new SolidBrush(Color.FromArgb(32, 32, 32)))
-            {
-                e.Graphics.DrawString(Title, titleFont, titleBrush, Ui.Px(e.Graphics, 26), Ui.Px(e.Graphics, 11));
-            }
-
-            if (Subtitle.Length > 0)
-            {
-                using (Font subFont = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point))
-                using (SolidBrush subBrush = new SolidBrush(Color.FromArgb(130, 130, 130)))
-                using (StringFormat sf = new StringFormat())
-                {
-                    sf.Alignment = StringAlignment.Far;
-                    sf.LineAlignment = StringAlignment.Near;
-                    int left = Ui.Px(e.Graphics, 140);
-                    e.Graphics.DrawString(Subtitle, subFont, subBrush,
-                        new RectangleF(left, Ui.Px(e.Graphics, 16), Width - left - Ui.Px(e.Graphics, 16), Ui.Px(e.Graphics, 20)), sf);
-                }
-            }
-        }
-    }
-
     internal class ControlPanel : Form
     {
         private const int HOTKEY_TOGGLE = 0x1001;
@@ -1359,7 +38,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.9.2";
+        private const string AppVersion = "1.10.0";
 
         // 整点过了这么久还没弹，就不再补弹（睡眠唤醒、系统卡顿在 1 分钟内仍然照弹）
         private const double ReminderGraceSeconds = 60.0;
@@ -1377,6 +56,11 @@ namespace ScreenCurtainTool
         private TrackBar tbClockSize;
         private Label lblClockSizeValue;
         private Label lblHotkey;
+        private Button btnHotkey;
+        private CheckBox chkArea;
+        private Button btnArea;
+        private Label lblAreaInfo;
+        private bool suppressAreaCheck;
         private CheckBox chkClock;
         private CheckBox chkSeconds;
         private CheckBox chkHint;
@@ -1387,6 +71,8 @@ namespace ScreenCurtainTool
         private CheckBox chkChime;
         private ComboBox cboReminderSeconds;
         private ComboBox cboReminderScreen;
+        private ComboBox cboReminderMode;
+        private ComboBox cboAutoHide;
         private CheckBox chkReminderShowSeconds;
         private TrackBar tbReminderSize;
         private Label lblReminderSizeValue;
@@ -1399,10 +85,15 @@ namespace ScreenCurtainTool
         private Button btnReminderPreview;
         private Timer reminderTimer;
         private ReminderSession reminderSession;
-        private string lastReminderHour = "";
-        private DateTime nextReminderAt = DateTime.MinValue;   // 下一个整点的时间戳；MinValue = 还没排定
+        private string lastReminderKey = "";
+        private DateTime nextReminderAt = DateTime.MinValue;   // 下一个提醒点的时间戳；MinValue = 还没排定
+        private DateTime autoHideAt = DateTime.MinValue;       // 自动撤幕的到点时间；MinValue = 没在计时
         private Timer saveTimer;                                // 设置写盘防抖
-        private string panelHotkeyText = "Ctrl+Alt+P";
+        // 当前生效的快捷键（从 settings 解析而来，注册失败会被标出来）
+        private HotkeyCombo hotkeyToggle = HotkeyCombo.From(Native.MOD_CONTROL | Native.MOD_ALT, Keys.B);
+        private HotkeyCombo hotkeyPanel = HotkeyCombo.From(Native.MOD_CONTROL | Native.MOD_ALT, Keys.P);
+        private HotkeyCombo hotkeyQuit = HotkeyCombo.From(Native.MOD_CONTROL | Native.MOD_ALT, Keys.Q);
+        private bool hotkeyToggleOk, hotkeyPanelOk, hotkeyQuitOk;
         private Timer keepOnTopTimer;
         private ToolTip tips;
         private NotifyIcon tray;
@@ -1432,7 +123,7 @@ namespace ScreenCurtainTool
             Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96F, 96F);
-            ClientSize = new Size(760, 752);
+            ClientSize = new Size(760, 892);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -1511,7 +202,7 @@ namespace ScreenCurtainTool
             cardCurtain.Subtitle = "遮屏不挡鼠标 · 颜色 / 透明度 / 时钟";
             cardCurtain.Accent = Accent;
             cardCurtain.Location = new Point(12, 12);
-            cardCurtain.Size = new Size(362, 600);
+            cardCurtain.Size = new Size(362, 740);
             Controls.Add(cardCurtain);
 
             chkCurtainOn = MakeCheck("显示幕布", 16, 42, 330);
@@ -1611,7 +302,7 @@ namespace ScreenCurtainTool
             cboScreen.DropDown += Combo_DropDown;
             cboScreen.DropDownClosed += Combo_DropDownClosed;
             cardCurtain.Controls.Add(cboScreen);
-            tips.SetToolTip(cboScreen, "只盖一块屏或多屏全盖");
+            tips.SetToolTip(cboScreen, "只盖一块屏或多屏全盖；选某一块屏时，左上角颜色/自定义只改这一块屏（分屏配色）");
 
             // ---- 时钟 ----
             Panel lineCurtain = new Panel();
@@ -1654,8 +345,48 @@ namespace ScreenCurtainTool
             tbClockSize.Size = new Size(208, 38);
             tbClockSize.ValueChanged += tbClockSize_ValueChanged;
             cardCurtain.Controls.Add(tbClockSize);
+
+            cardCurtain.Controls.Add(FieldLabel("自动撤幕", 16, 596));
+
+            cboAutoHide = new ComboBox();
+            cboAutoHide.DropDownStyle = ComboBoxStyle.DropDownList;
+            cboAutoHide.FlatStyle = FlatStyle.Standard;
+            cboAutoHide.Location = new Point(16, 616);
+            cboAutoHide.Size = new Size(330, 28);
+            cboAutoHide.SelectedIndexChanged += cboAutoHide_SelectedIndexChanged;
+            cboAutoHide.DropDown += Combo_DropDown;
+            cboAutoHide.DropDownClosed += Combo_DropDownClosed;
+            cardCurtain.Controls.Add(cboAutoHide);
+            tips.SetToolTip(cboAutoHide, "幕布盖上以后过了设定的时间自动撤掉，避免忙起来忘了揭开；「不自动」= 一直盖着");
             tips.SetToolTip(tbClockSize, "幕布时钟的字号：50% 到 200%，与整点提醒分别设置");
             tips.SetToolTip(lblClockSize, "幕布时钟的字号：50% 到 200%，与整点提醒分别设置");
+
+            // ---- 区域幕布：只盖屏幕的一块，不动的地方照常看得见 ----
+            cardCurtain.Controls.Add(FieldLabel("幕布区域", 16, 650));
+
+            chkArea = MakeCheck("只盖框选范围（不全屏）", 16, 672, 300);
+            chkArea.CheckedChanged += chkArea_CheckedChanged;
+            cardCurtain.Controls.Add(chkArea);
+            tips.SetToolTip(chkArea, "勾上后幕布只盖住框选的那块区域，其余部分照常可见；第一次勾会自动弹出框选");
+
+            btnArea = new Button();
+            btnArea.Text = "框选范围…";
+            btnArea.Location = new Point(16, 698);
+            btnArea.Size = new Size(140, 30);
+            btnArea.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+            btnArea.Click += btnArea_Click;
+            StyleSecondary(btnArea);
+            cardCurtain.Controls.Add(btnArea);
+            tips.SetToolTip(btnArea, "在选中的屏幕上拖一个矩形，以后幕布只盖这一块");
+
+            lblAreaInfo = new Label();
+            lblAreaInfo.Text = "当前：整屏";
+            lblAreaInfo.Location = new Point(164, 704);
+            lblAreaInfo.Size = new Size(190, 20);
+            lblAreaInfo.ForeColor = TextGray;
+            lblAreaInfo.BackColor = Color.Transparent;
+            lblAreaInfo.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
+            cardCurtain.Controls.Add(lblAreaInfo);
 
             tips.SetToolTip(chkClock, "在幕布上叠加一个时钟");
             tips.SetToolTip(chkSeconds, "时分秒，不勾只显示时分");
@@ -1676,7 +407,7 @@ namespace ScreenCurtainTool
             cardReminder.Subtitle = "独立屏幕/颜色/字号 · 匀速淡出";
             cardReminder.Accent = Color.FromArgb(14, 124, 102);
             cardReminder.Location = new Point(386, 12);
-            cardReminder.Size = new Size(362, 600);
+            cardReminder.Size = new Size(362, 740);
             Controls.Add(cardReminder);
 
             chkReminder = MakeCheck("开启整点提醒", 16, 44, 330);
@@ -1725,13 +456,25 @@ namespace ScreenCurtainTool
             cardReminder.Controls.Add(cboReminderScreen);
             tips.SetToolTip(cboReminderScreen, "整点提醒显示在哪块屏；和左边幕布的「显示屏幕」各管各的，可只提醒副屏");
 
-            cardReminder.Controls.Add(FieldLabel("显示时长", 16, 204));
+            cardReminder.Controls.Add(FieldLabel("提醒频率", 16, 204));
+            cardReminder.Controls.Add(FieldLabel("显示时长", 188, 204));
+
+            cboReminderMode = new ComboBox();
+            cboReminderMode.DropDownStyle = ComboBoxStyle.DropDownList;
+            cboReminderMode.FlatStyle = FlatStyle.Standard;
+            cboReminderMode.Location = new Point(16, 224);
+            cboReminderMode.Size = new Size(158, 28);
+            cboReminderMode.SelectedIndexChanged += cboReminderMode_SelectedIndexChanged;
+            cboReminderMode.DropDown += Combo_DropDown;
+            cboReminderMode.DropDownClosed += Combo_DropDownClosed;
+            cardReminder.Controls.Add(cboReminderMode);
+            tips.SetToolTip(cboReminderMode, "每到整点 / 整点与半点 / 每隔 N 分钟提醒一次；在「幕布时钟」里勾选显示秒才会显示秒");
 
             cboReminderSeconds = new ComboBox();
             cboReminderSeconds.DropDownStyle = ComboBoxStyle.DropDownList;
             cboReminderSeconds.FlatStyle = FlatStyle.Standard;
-            cboReminderSeconds.Location = new Point(16, 224);
-            cboReminderSeconds.Size = new Size(330, 30);
+            cboReminderSeconds.Location = new Point(188, 224);
+            cboReminderSeconds.Size = new Size(158, 28);
             cboReminderSeconds.SelectedIndexChanged += cboReminderSeconds_SelectedIndexChanged;
             cboReminderSeconds.DropDown += Combo_DropDown;
             cboReminderSeconds.DropDownClosed += Combo_DropDownClosed;
@@ -1848,23 +591,34 @@ namespace ScreenCurtainTool
 
 
             // ================= 底部：程序级操作 =================
-            chkAutoStart = MakeCheck("开机自动启动（关闭窗口后在托盘运行）", 12, 620, 340);
+            chkAutoStart = MakeCheck("开机自动启动（关闭窗口后在托盘运行）", 12, 760, 340);
             chkAutoStart.CheckedChanged += chkAutoStart_CheckedChanged;
             Controls.Add(chkAutoStart);
             tips.SetToolTip(chkAutoStart, "写入当前用户启动项；开机自动启动，关闭设置窗口后在托盘待命，不弹设置面板");
 
             lblHotkey = new Label();
             lblHotkey.Text = "快捷键：Ctrl+Alt+B 幕布  ·  Ctrl+Alt+P 面板  ·  Ctrl+Alt+Q 退出";
-            lblHotkey.Location = new Point(12, 652);
-            lblHotkey.Size = new Size(736, 22);
+            lblHotkey.Location = new Point(12, 792);
+            lblHotkey.Size = new Size(636, 22);
             lblHotkey.ForeColor = TextGray;
             lblHotkey.BackColor = Color.Transparent;
             lblHotkey.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
             Controls.Add(lblHotkey);
 
+            // 以前快捷键写死在代码里，撞上输入法就只能改注册表。这里给个入口自己换。
+            btnHotkey = new Button();
+            btnHotkey.Text = "改键…";
+            btnHotkey.Location = new Point(652, 788);
+            btnHotkey.Size = new Size(96, 26);
+            btnHotkey.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
+            btnHotkey.Click += btnHotkey_Click;
+            StyleSecondary(btnHotkey);
+            Controls.Add(btnHotkey);
+            tips.SetToolTip(btnHotkey, "自定义三组全局快捷键；被其他程序占用时会标出来");
+
             Label lblHelpTitle = new Label();
             lblHelpTitle.Text = "使用说明";
-            lblHelpTitle.Location = new Point(12, 674);
+            lblHelpTitle.Location = new Point(12, 814);
             lblHelpTitle.AutoSize = true;
             lblHelpTitle.ForeColor = TextDark;
             lblHelpTitle.BackColor = Color.Transparent;
@@ -1875,7 +629,7 @@ namespace ScreenCurtainTool
             lblHelp.Text = "幕布：勾选左上「显示幕布」盖住所选屏幕，鼠标键盘照常使用\r\n" +
                            "提醒：每到整点全屏显示时间，可选秒，出现后全程同一速度淡出\r\n" +
                            "截图：幕布和提醒不会进入截图/录屏，可正常截取桌面";
-            lblHelp.Location = new Point(12, 691);
+            lblHelp.Location = new Point(12, 831);
             lblHelp.Size = new Size(736, 48);
             lblHelp.ForeColor = TextGray;
             lblHelp.BackColor = Color.Transparent;
@@ -1909,6 +663,11 @@ namespace ScreenCurtainTool
             suppressCurtainCheck = true;
             if (chkCurtainOn != null) chkCurtainOn.Checked = curtains.Count > 0;
             suppressCurtainCheck = false;
+
+            suppressAreaCheck = true;
+            if (chkArea != null) chkArea.Checked = settings.AreaMode;
+            suppressAreaCheck = false;
+            UpdateAreaInfo();
 
             tbTransparency.Value = Math.Max(tbTransparency.Minimum, Math.Min(tbTransparency.Maximum, settings.Transparency));
             lblTransparencyValue.Text = settings.Transparency + "%";
@@ -1945,6 +704,26 @@ namespace ScreenCurtainTool
                 sel = Array.IndexOf(options, 7);
             }
             cboReminderSeconds.SelectedIndex = sel;
+
+            cboReminderMode.Items.Clear();
+            for (int i = 0; i < ReminderModeUi.Labels.Length; i++) cboReminderMode.Items.Add(ReminderModeUi.Labels[i]);
+            string extraModeLabel;
+            int modeSel = ReminderModeUi.Select(settings, out extraModeLabel);
+            if (extraModeLabel != null) cboReminderMode.Items.Add(extraModeLabel);   // 手改 ini 的分钟数：临时补一条
+            if (modeSel < 0)
+            {
+                settings.ReminderMode = "hour";
+                modeSel = 0;
+            }
+            cboReminderMode.SelectedIndex = modeSel;
+
+            cboAutoHide.Items.Clear();
+            int[] hideOptions = AutoHideOptions;
+            for (int i = 0; i < hideOptions.Length; i++)
+                cboAutoHide.Items.Add(hideOptions[i] == 0 ? "不自动撤幕" : hideOptions[i] + " 分钟后自动撤幕");
+            int hideSel = Array.IndexOf(hideOptions, settings.AutoHideMinutes);
+            if (hideSel < 0) hideSel = 0;
+            cboAutoHide.SelectedIndex = hideSel;
 
             tbReminderOpacity.Value = Math.Max(tbReminderOpacity.Minimum, Math.Min(tbReminderOpacity.Maximum, settings.ReminderOpacity));
             lblReminderOpacityValue.Text = settings.ReminderOpacity + "%";
@@ -2015,7 +794,7 @@ namespace ScreenCurtainTool
             {
                 Button b = swatches[i];
                 Color c = (Color)b.Tag;
-                bool selected = (c.ToArgb() == settings.CurtainColor.ToArgb());
+                bool selected = (c.ToArgb() == settings.ColorForScreen(settings.ScreenKey).ToArgb());
                 if (selected) customSelected = false;
                 b.FlatAppearance.BorderSize = selected ? 3 : 1;
                 b.FlatAppearance.BorderColor = selected ? Accent : BorderGray;
@@ -2042,12 +821,13 @@ namespace ScreenCurtainTool
 
         // ---------- 整点提醒 ----------
 
-        private static DateTime NextHour(DateTime now)
-        {
-            // 整点刚过的几秒里，弹的还是这个整点
-            if (now.Minute == 0 && now.Second <= 5) return now.Date.AddHours(now.Hour);
-            return now.Date.AddHours(now.Hour + 1);
-        }
+        // 调度算法本身放在 ReminderSchedule 里，面板和 --selftest 共用同一份，不会出现
+        // 「自检用的是一套、真正跑的又是另一套」这种自欺欺人的结果。
+        private DateTime NextDue(DateTime now) { return ReminderSchedule.NextDue(settings, now); }
+
+        private DateTime NextAfter(DateTime slot) { return ReminderSchedule.NextAfter(settings, slot); }
+
+        private string ReminderModeText() { return ReminderSchedule.ModeText(settings); }
 
         private static string LeftText(TimeSpan span)
         {
@@ -2067,10 +847,10 @@ namespace ScreenCurtainTool
                 return;
             }
             DateTime now = DateTime.Now;
-            DateTime next = nextReminderAt > now ? nextReminderAt : NextHour(now);
+            DateTime next = nextReminderAt > now ? nextReminderAt : NextDue(now);
             TimeSpan left = next - now;
             if (left < TimeSpan.Zero) left = TimeSpan.Zero;
-            lblReminderNext.Text = "下次 " + next.ToString("HH:mm") + " · " + LeftText(left);
+            lblReminderNext.Text = ReminderModeText() + " · 下次 " + next.ToString("HH:mm") + " · " + LeftText(left);
             lblReminderNext.ForeColor = Color.FromArgb(70, 70, 70);
             if (reminderDot != null) reminderDot.ForeColor = Color.FromArgb(14, 124, 102);
         }
@@ -2081,24 +861,24 @@ namespace ScreenCurtainTool
 
             if (settings.ReminderOn)
             {
-                if (nextReminderAt == DateTime.MinValue) nextReminderAt = NextHour(now);
+                if (nextReminderAt == DateTime.MinValue) nextReminderAt = NextDue(now);
 
-                // 用“下一个整点的时间戳”驱动，而不是“分钟==0 且 秒<=5”这种 5 秒窗口：
-                // 系统卡顿、刚睡醒、消息循环晚到几秒都不会像以前那样静默漏掉这一次整点。
+                // 用“下一个提醒点的时间戳”驱动，而不是“分钟==0 且 秒<=5”这种 5 秒窗口：
+                // 系统卡顿、刚睡醒、消息循环晚到几秒都不会像以前那样静默漏掉这一次。
                 if (now >= nextReminderAt)
                 {
                     DateTime due = nextReminderAt;
-                    nextReminderAt = due.AddHours(1);
+                    nextReminderAt = NextAfter(due);
                     // 睡了很久才醒：把目标一路推到现在之后，只补最近这一次（迟到超过容差就不弹）
                     int guard = 0;
-                    while (nextReminderAt <= now && guard++ < 400) nextReminderAt = nextReminderAt.AddHours(1);
-                    if (nextReminderAt <= now) nextReminderAt = NextHour(now);
+                    while (nextReminderAt <= now && guard++ < 5000) nextReminderAt = NextAfter(nextReminderAt);
+                    if (nextReminderAt <= now) nextReminderAt = NextDue(now);
 
                     double late = (now - due).TotalSeconds;
-                    string key = due.ToString("yyyyMMddHH");
-                    if (late <= ReminderGraceSeconds && key != lastReminderHour)
+                    string key = due.ToString("yyyyMMddHHmm");
+                    if (late <= ReminderGraceSeconds && key != lastReminderKey)
                     {
-                        lastReminderHour = key;
+                        lastReminderKey = key;
                         ShowReminder(ReminderTimeText(due), settings.ReminderSeconds, settings.ReminderChime);
                     }
                 }
@@ -2106,7 +886,22 @@ namespace ScreenCurtainTool
             else
             {
                 nextReminderAt = DateTime.MinValue;
-                lastReminderHour = "";
+                lastReminderKey = "";
+            }
+
+            // 自动撤幕：到点就把幕布撤掉（提醒定时器本来就每秒跑一次，顺手判断，不额外开线程）
+            if (settings.AutoHideMinutes > 0 && curtains.Count > 0 && autoHideAt != DateTime.MinValue && now >= autoHideAt)
+            {
+                autoHideAt = DateTime.MinValue;
+                HideCurtainForms();
+                try
+                {
+                    if (tray != null)
+                        tray.ShowBalloonTip(4000, "已自动撤掉幕布",
+                            "按「自动撤幕」设置（" + settings.AutoHideMinutes + " 分钟）撤掉了幕布。",
+                            ToolTipIcon.Info);
+                }
+                catch (Exception ex) { Program.LogOnce("托盘:气泡提示失败", ex); }
             }
 
             // 只在本面板看得见时刷新那行小字，省得白跑
@@ -2225,9 +1020,22 @@ namespace ScreenCurtainTool
 
         // ---------- 交互 ----------
 
+        /// <summary>
+        /// 颜色跟着「显示屏幕」的选择走：选「全部显示器」= 所有屏同一个色（顺手清掉分屏覆盖），
+        /// 选某一块屏 = 只改这一块，别的屏保持自己原来的颜色。
+        /// </summary>
         private void SetColor(Color c)
         {
-            settings.CurtainColor = c;
+            string key = settings.ScreenKey;
+            if (string.IsNullOrEmpty(key) || key == "ALL")
+            {
+                settings.CurtainColor = c;
+                settings.PerScreenColors.Clear();
+            }
+            else
+            {
+                settings.PerScreenColors[key] = c;
+            }
             UpdateSwatchSelection();
             SyncAll();
         }
@@ -2497,6 +1305,34 @@ namespace ScreenCurtainTool
             SettingsStore.Save(settings);
         }
 
+        // 提醒频率下拉的取值与文案在 ReminderModeUi（Core）里，面板和自检共用一份
+        private static readonly int[] AutoHideOptions = new int[] { 0, 5, 15, 30, 60, 120, 240 };
+
+        private void cboReminderMode_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            if (!ready) return;
+            int i = cboReminderMode.SelectedIndex;
+            if (!ReminderModeUi.Apply(settings, i)) return;   // 自定义分钟数那一条：保持原值不动
+            nextReminderAt = DateTime.MinValue;   // 频率变了，重新排下一次
+            lastReminderKey = "";
+            SettingsStore.Save(settings);
+            UpdateReminderStatus();
+        }
+
+        private void cboAutoHide_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            if (!ready) return;
+            int i = cboAutoHide.SelectedIndex;
+            if (i < 0 || i >= AutoHideOptions.Length) return;
+            settings.AutoHideMinutes = AutoHideOptions[i];
+            // 已经盖着的时候改这项，从改的这一刻重新计时（免得刚改完就被判超时撤掉）
+            if (curtains.Count > 0)
+                autoHideAt = settings.AutoHideMinutes > 0
+                    ? DateTime.Now.AddMinutes(settings.AutoHideMinutes)
+                    : DateTime.MinValue;
+            SettingsStore.Save(settings);
+        }
+
         private void cboReminderSeconds_SelectedIndexChanged(object sender, EventArgs e)
         {
             if (!ready) return;
@@ -2524,6 +1360,9 @@ namespace ScreenCurtainTool
             ScreenChoice choice = cboScreen.SelectedItem as ScreenChoice;
             if (choice == null) return;
             settings.ScreenKey = choice.Key;
+            // 色板高亮跟着切到这块屏自己的颜色，避免「看着选中黑其实这块屏是绿的」
+            UpdateSwatchSelection();
+            preview.Invalidate();
             if (curtains.Count > 0) ShowCurtain();
         }
 
@@ -2688,7 +1527,7 @@ namespace ScreenCurtainTool
             List<Screen> screens = SelectedScreens();
             for (int i = 0; i < screens.Count; i++)
             {
-                CurtainForm f = new CurtainForm(screens[i], settings);
+                CurtainForm f = new CurtainForm(screens[i], settings, settings.ColorForScreen(screens[i].DeviceName));
                 f.RescueRequested += CurtainForm_RescueRequested;
                 f.Show();
                 curtains.Add(f);
@@ -2701,6 +1540,11 @@ namespace ScreenCurtainTool
             // 幕布显示期间设置面板需要常驻最上层
             TopMost = true;
             RaisePanel();
+
+            // 自动撤幕：按设置的分钟数排一个到点时间
+            autoHideAt = settings.AutoHideMinutes > 0
+                ? DateTime.Now.AddMinutes(settings.AutoHideMinutes)
+                : DateTime.MinValue;
 
             // 幕布窗口的层级会在显示后若干毫秒才最终落定，用低频定时器持续把面板压在最上面
             if (keepOnTopTimer == null)
@@ -2732,6 +1576,7 @@ namespace ScreenCurtainTool
                 }
                 curtains.Clear();
                 lastNeighbor.Clear();
+                autoHideAt = DateTime.MinValue;
                 if (keepOnTopTimer != null) keepOnTopTimer.Stop();
                 if (chkCurtainOn != null) chkCurtainOn.Checked = false;
             }
@@ -2838,7 +1683,8 @@ namespace ScreenCurtainTool
             // 右键菜单弹出来时按当前状态改文案，不用点一次才知道是开还是关
             menu.Opening += delegate
             {
-                miCurtain.Text = curtains.Count > 0 ? "撤掉幕布" : "显示幕布";
+                miCurtain.Text = (curtains.Count > 0 ? "撤掉幕布" : "显示幕布")
+                    + (hotkeyToggle.IsEmpty ? "" : "   " + hotkeyToggle.ToText());
                 miReminder.Text = chkReminder.Checked ? "暂停整点提醒" : "恢复整点提醒";
             };
             tray.ContextMenuStrip = menu;
@@ -2976,13 +1822,7 @@ namespace ScreenCurtainTool
             // exe 可能被移动过：已开启自启时，按当前路径刷新一次启动项
             if (chkAutoStart.Checked) WriteAutoStart(true);
 
-            bool okToggle = Native.RegisterHotKey(Handle, HOTKEY_TOGGLE, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (uint)Keys.B);
-            bool okQuit = Native.RegisterHotKey(Handle, HOTKEY_QUIT, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (uint)Keys.Q);
-            bool okPanel = RegisterPanelHotkey();
-
-            lblHotkey.Text = "快捷键：Ctrl+Alt+B 幕布  ·  " + panelHotkeyText + " 面板  ·  Ctrl+Alt+Q 退出";
-            if (!okToggle || !okQuit || !okPanel)
-                lblHotkey.Text = "提示：部分快捷键被其他程序占用，可先用窗口按钮或托盘图标操作。";
+            ApplyHotkeys(false);
 
             try
             {
@@ -3028,25 +1868,209 @@ namespace ScreenCurtainTool
             Top = wa.Top + Math.Max(0, (wa.Height - Height) / 2);
         }
 
-        // Ctrl+Alt+P 常被输入法/词典类软件占用，依次退到 Ctrl+Alt+Shift+P、Ctrl+Alt+S
-        private bool RegisterPanelHotkey()
+        /// <summary>
+        /// 按当前设置重新注册三组快捷键。改键后必须先撤旧键再注册新键，
+        /// 否则旧组合会继续被吃住，用户会以为改键没生效。
+        /// </summary>
+        private void ApplyHotkeys(bool warnOnFail)
         {
-            if (Native.RegisterHotKey(Handle, HOTKEY_PANEL, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (uint)Keys.P))
+            if (Handle == IntPtr.Zero) return;
+
+            Native.UnregisterHotKey(Handle, HOTKEY_TOGGLE);
+            Native.UnregisterHotKey(Handle, HOTKEY_PANEL);
+            Native.UnregisterHotKey(Handle, HOTKEY_QUIT);
+
+            hotkeyToggle = HotkeyCombo.Parse(settings.HotkeyToggle, HotkeyDialog.DefaultToggle);
+            hotkeyPanel = HotkeyCombo.Parse(settings.HotkeyPanel, HotkeyDialog.DefaultPanel);
+            hotkeyQuit = HotkeyCombo.Parse(settings.HotkeyQuit, HotkeyDialog.DefaultQuit);
+
+            hotkeyToggleOk = RegisterOne(HOTKEY_TOGGLE, hotkeyToggle);
+            hotkeyQuitOk = RegisterOne(HOTKEY_QUIT, hotkeyQuit);
+            hotkeyPanelOk = RegisterOne(HOTKEY_PANEL, hotkeyPanel);
+
+            // 默认的面板键 Ctrl+Alt+P 最常被输入法/词典类软件抢先，
+            // 只有在用默认值时才继续按老规矩往后退，用户自己设的键不去偷偷替换。
+            if (!hotkeyPanelOk && hotkeyPanel.ToText() == HotkeyDialog.DefaultPanel.ToText())
             {
-                panelHotkeyText = "Ctrl+Alt+P";
-                return true;
+                HotkeyCombo alt = HotkeyCombo.From(Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_SHIFT, Keys.P);
+                if (RegisterOne(HOTKEY_PANEL, alt))
+                {
+                    hotkeyPanel = alt;
+                    hotkeyPanelOk = true;
+                }
+                else
+                {
+                    alt = HotkeyCombo.From(Native.MOD_CONTROL | Native.MOD_ALT, Keys.S);
+                    if (RegisterOne(HOTKEY_PANEL, alt))
+                    {
+                        hotkeyPanel = alt;
+                        hotkeyPanelOk = true;
+                    }
+                }
             }
-            if (Native.RegisterHotKey(Handle, HOTKEY_PANEL, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_SHIFT | Native.MOD_NOREPEAT, (uint)Keys.P))
+
+            UpdateHotkeyText();
+
+            if (warnOnFail && (!hotkeyToggleOk || !hotkeyPanelOk || !hotkeyQuitOk))
             {
-                panelHotkeyText = "Ctrl+Alt+Shift+P";
-                return true;
+                try
+                {
+                    if (tray != null)
+                        tray.ShowBalloonTip(4000, "有快捷键被占用",
+                            "标「被占用」的那个请点「改键」换一个组合，现在它按不出来。", ToolTipIcon.Warning);
+                }
+                catch (Exception ex) { Program.LogOnce("托盘:快捷键占用提示失败", ex); }
             }
-            if (Native.RegisterHotKey(Handle, HOTKEY_PANEL, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (uint)Keys.S))
+        }
+
+        private bool RegisterOne(int id, HotkeyCombo c)
+        {
+            if (c.IsEmpty) return false;
+            return Native.RegisterHotKey(Handle, id, c.Modifiers | Native.MOD_NOREPEAT, (uint)c.Key);
+        }
+
+        /// <summary>把面板页脚、托盘提示里的快捷键文案统一刷新</summary>
+        private void UpdateHotkeyText()
+        {
+            string t = hotkeyToggle.ToText() + (hotkeyToggleOk ? "" : "(被占用)");
+            string p = hotkeyPanel.ToText() + (hotkeyPanelOk ? "" : "(被占用)");
+            string q = hotkeyQuit.ToText() + (hotkeyQuitOk ? "" : "(被占用)");
+
+            if (lblHotkey != null)
             {
-                panelHotkeyText = "Ctrl+Alt+S";
-                return true;
+                lblHotkey.Text = "快捷键：" + t + " 幕布  ·  " + p + " 面板  ·  " + q + " 退出";
+                if (!hotkeyToggleOk || !hotkeyPanelOk || !hotkeyQuitOk)
+                    lblHotkey.Text += "   ← 标「被占用」的点右边改键";
             }
-            return false;
+            if (tray != null && !hotkeyToggle.IsEmpty)
+                tray.Text = "电脑幕布 v" + AppVersion + "（" + hotkeyToggle.ToText() + " 显示 / 隐藏）";
+        }
+
+        /// <summary>区域幕布开关：第一次勾上就自动进框选，选完再真正盖上</summary>
+        private void chkArea_CheckedChanged(object sender, EventArgs e)
+        {
+            if (suppressAreaCheck) return;
+            bool want = chkArea.Checked;
+            settings.AreaMode = want;
+
+            // 还没选过范围（相对矩形仍是整屏）就先弹框选，省得用户勾了发现没变化
+            if (want && settings.AreaWidth >= 0.999 && settings.AreaHeight >= 0.999)
+            {
+                if (!SelectArea())
+                {
+                    // 框选取消了：回到整屏，别留下「勾着却还是整屏」的糊涂状态
+                    suppressAreaCheck = true;
+                    chkArea.Checked = false;
+                    suppressAreaCheck = false;
+                    settings.AreaMode = false;
+                }
+            }
+
+            UpdateAreaInfo();
+            if (curtains.Count > 0) ShowCurtain();
+            QueueSave();
+        }
+
+        private void btnArea_Click(object sender, EventArgs e)
+        {
+            if (!SelectArea()) return;
+
+            suppressAreaCheck = true;
+            chkArea.Checked = true;
+            suppressAreaCheck = false;
+            settings.AreaMode = true;
+            UpdateAreaInfo();
+            if (curtains.Count > 0) ShowCurtain();
+            QueueSave();
+        }
+
+        /// <summary>弹出全屏框选界面；返回 true 表示用户选定了一块区域</summary>
+        private bool SelectArea()
+        {
+            List<Screen> screens = SelectedScreens();
+            Screen target = screens.Count > 0 ? screens[0] : Screen.PrimaryScreen;
+            if (target == null) return false;
+
+            bool wasOn = curtains.Count > 0;
+            if (wasOn) HideCurtainForms();   // 先撤幕布，否则框选界面下面什么都看不见
+            Hide();                          // 面板也让开
+            bool ok = false;
+            try
+            {
+                using (AreaSelectForm f = new AreaSelectForm(target.Bounds))
+                {
+                    ok = f.ShowDialog() == DialogResult.OK;
+                    if (ok)
+                    {
+                        Rectangle b = target.Bounds;
+                        Rectangle r = f.SelectedRect;
+                        settings.AreaLeft = Clamp01((double)(r.Left - b.Left) / b.Width);
+                        settings.AreaTop = Clamp01((double)(r.Top - b.Top) / b.Height);
+                        settings.AreaWidth = Clamp01((double)r.Width / b.Width);
+                        settings.AreaHeight = Clamp01((double)r.Height / b.Height);
+                        settings.AreaMode = true;
+                    }
+                }
+            }
+            catch (Exception ex) { Program.LogOnce("框选:打开框选界面失败", ex); }
+            finally
+            {
+                Show();
+                Activate();
+                UpdateAreaInfo();
+                if (wasOn) ShowCurtain();
+            }
+            return ok;
+        }
+
+        private static double Clamp01(double v)
+        {
+            if (v < 0) return 0;
+            if (v > 1) return 1;
+            return v;
+        }
+
+        private void UpdateAreaInfo()
+        {
+            if (lblAreaInfo == null) return;
+            if (!settings.AreaMode)
+            {
+                lblAreaInfo.Text = "当前：整屏";
+                return;
+            }
+            Screen sc = Screen.PrimaryScreen;
+            Rectangle r = CurtainForm.AreaOf(sc, settings);
+            lblAreaInfo.Text = "当前：" + r.Width + "×" + r.Height
+                + "（占屏 " + (int)Math.Round(settings.AreaWidth * 100) + "%×"
+                + (int)Math.Round(settings.AreaHeight * 100) + "%）";
+        }
+
+        /// <summary>改键入口：对话框里要按新组合键，先把自己占着的热键撤掉，否则一按就先触发幕布</summary>
+        private void btnHotkey_Click(object sender, EventArgs e)
+        {
+            Native.UnregisterHotKey(Handle, HOTKEY_TOGGLE);
+            Native.UnregisterHotKey(Handle, HOTKEY_PANEL);
+            Native.UnregisterHotKey(Handle, HOTKEY_QUIT);
+            try
+            {
+                using (HotkeyDialog dlg = new HotkeyDialog(settings))
+                {
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                    HotkeyCombo t = dlg.ToggleCombo;
+                    HotkeyCombo p = dlg.PanelCombo;
+                    HotkeyCombo q = dlg.QuitCombo;
+                    settings.HotkeyToggle = t.ToText();
+                    settings.HotkeyPanel = p.ToText();
+                    settings.HotkeyQuit = q.ToText();
+                    QueueSave();
+                }
+            }
+            finally
+            {
+                // 不管确定还是取消，出来都按当前设置重新注册，绝不会出现“热键全没了”的状态
+                ApplyHotkeys(true);
+            }
         }
 
         private void SystemEvents_DisplaySettingsChanged(object sender, EventArgs e)
@@ -3063,7 +2087,7 @@ namespace ScreenCurtainTool
         {
             if (e.Mode != PowerModes.Resume) return;
 
-            nextReminderAt = NextHour(DateTime.Now);
+            nextReminderAt = NextDue(DateTime.Now);
             try { reminderTimer_Tick(null, EventArgs.Empty); } catch { }
 
             // 唤醒后幕布的几何和层级都可能失效，重建一遍最稳
@@ -3078,8 +2102,8 @@ namespace ScreenCurtainTool
         /// <summary>系统时间被改（含时区/DST）后，原来算好的整点已经不对了，重锚一次</summary>
         private void SystemEvents_TimeChanged(object sender, EventArgs e)
         {
-            nextReminderAt = NextHour(DateTime.Now);
-            lastReminderHour = "";
+            nextReminderAt = NextDue(DateTime.Now);
+            lastReminderKey = "";
             if (Visible) UpdateReminderStatus();
         }
 
@@ -3169,219 +2193,4 @@ namespace ScreenCurtainTool
         }
     }
 
-    internal static class Program
-    {
-        private const string InstanceMutexName = @"Local\ScreenCurtainTool.SingleInstance";
-
-        private static System.Threading.Mutex instanceMutex;
-        private static int showPanelMessage;
-
-        /// <summary>第二个实例用它广播“把面板叫出来”；0 表示注册失败</summary>
-        internal static int ShowPanelMessage { get { return showPanelMessage; } }
-
-        [STAThread]
-        private static void Main(string[] args)
-        {
-            try { Native.SetProcessDPIAware(); }
-            catch (Exception ex) { Program.LogOnce("DPI:SetProcessDPIAware 失败", ex); }
-
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-
-            // 以前所有 catch 都是空的，出问题时程序一消失现场也没了。
-            // 这里兜住没被接住的异常，统一写 %APPDATA%\电脑幕布\crash.log。
-            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-            Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs e)
-            {
-                LogCrash(e.Exception, "界面线程");
-            };
-            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
-            {
-                LogCrash(e.ExceptionObject as Exception, "后台线程");
-            };
-
-            bool testMode = false;
-            bool snapshotMode = false;
-            string snapshotPath = null;
-            bool startInTray = false;
-            for (int i = 0; i < args.Length; i++)
-            {
-                if (string.Equals(args[i], "--test", StringComparison.OrdinalIgnoreCase)) testMode = true;
-                if (string.Equals(args[i], "--startup", StringComparison.OrdinalIgnoreCase)) startInTray = true;
-                if (string.Equals(args[i], "--snapshot", StringComparison.OrdinalIgnoreCase))
-                {
-                    snapshotMode = true;
-                    if (i + 1 < args.Length && !args[i + 1].StartsWith("--")) snapshotPath = args[i + 1];
-                }
-            }
-
-            if (snapshotMode)
-            {
-                // 文档用：不开交互界面，直接把设置面板渲染成一张干净 PNG 后退出
-                if (string.IsNullOrEmpty(snapshotPath))
-                    snapshotPath = Path.Combine(Application.StartupPath, "效果预览-设置面板.png");
-                try
-                {
-                    using (ControlPanel p = new ControlPanel(false))
-                    {
-                        p.StartPosition = FormStartPosition.Manual;
-                        p.Location = new Point(0, 0);
-                        p.ShowInTaskbar = false;
-                        p.Show();
-                        p.Activate();
-                        for (int i = 0; i < 8; i++)
-                        {
-                            Application.DoEvents();
-                            System.Threading.Thread.Sleep(40);
-                        }
-                        p.RenderUiTo(snapshotPath, false);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    try { File.WriteAllText(Path.Combine(Application.StartupPath, "snapshot-error.txt"), ex.ToString()); }
-                    catch (Exception ex2) { Program.LogOnce("快照:写错误信息失败", ex2); }
-                    Environment.Exit(1);
-                }
-                Environment.Exit(0);
-            }
-
-            if (testMode)
-            {
-                // 自检：全屏幕布显示 3 秒后自动退出，用于验证绘制与时钟
-                CurtainSettings s = new CurtainSettings();
-                s.Transparency = 45;
-                s.ClickThrough = true;
-                CurtainForm f = new CurtainForm(Screen.PrimaryScreen, s);
-                Timer t = new Timer();
-                t.Interval = 3000;
-                t.Tick += delegate { t.Stop(); Application.Exit(); };
-                f.Shown += delegate { t.Start(); };
-                Application.Run(f);
-                return;
-            }
-
-            // 单实例：双击第二次 exe 时不再起第二个进程（否则两套托盘图标、热键注册失败、两个面板抢同一份配置）
-            if (!EnsureSingleInstance()) return;
-
-            try
-            {
-                Application.Run(new ControlPanel(startInTray));
-            }
-            finally
-            {
-                ReleaseInstanceMutex();
-            }
-        }
-
-        private static bool EnsureSingleInstance()
-        {
-            showPanelMessage = Native.RegisterWindowMessage("ScreenCurtainTool.ShowPanel");
-
-            bool createdNew;
-            instanceMutex = new System.Threading.Mutex(true, InstanceMutexName, out createdNew);
-            if (createdNew) return true;
-
-            // 已有实例在跑：广播一条消息让它把面板叫到前台，自己直接退出
-            try
-            {
-                if (showPanelMessage != 0)
-                    Native.PostMessage(Native.HWND_BROADCAST, showPanelMessage, IntPtr.Zero, IntPtr.Zero);
-            }
-            catch (Exception ex) { Program.LogOnce("单实例:广播唤面板失败", ex); }
-
-            try { instanceMutex.Dispose(); } catch { }
-            instanceMutex = null;
-            return false;
-        }
-
-        private static void ReleaseInstanceMutex()
-        {
-            if (instanceMutex == null) return;
-            try { instanceMutex.ReleaseMutex(); } catch { }
-            try { instanceMutex.Dispose(); } catch { }
-            instanceMutex = null;
-        }
-
-        /// <summary>
-        /// 分级日志：不算崩溃、但“失败得会让人莫名其妙”的地方走这里。
-        /// 同一个标签在一次运行里只记一次（定时器里也不会刷爆磁盘），
-        /// 平时不打扰用户，出问题时 %APPDATA%\电脑幕布\diagnostics.log 里有据可查。
-        /// </summary>
-        internal static void LogOnce(string tag, Exception ex)
-        {
-            try
-            {
-                if (string.IsNullOrEmpty(tag)) tag = "未分类";
-                lock (tracedTags)
-                {
-                    if (!tracedTags.Add(tag)) return;
-                }
-
-                string dir = System.IO.Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "电脑幕布");
-                if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
-
-                string path = System.IO.Path.Combine(dir, "diagnostics.log");
-                try
-                {
-                    System.IO.FileInfo fi = new System.IO.FileInfo(path);
-                    if (fi.Exists && fi.Length > 64 * 1024) System.IO.File.Delete(path);
-                }
-                catch { /* 日志自身失败时不再记录，避免递归 */ }
-
-                System.IO.File.AppendAllText(path,
-                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  [" + tag + "]  "
-                    + (ex == null ? "(没有异常对象)" : ex.GetType().Name + ": " + ex.Message) + "\r\n",
-                    System.Text.Encoding.UTF8);
-            }
-            catch { /* 日志自身失败时不再记录，避免递归 */ }
-        }
-
-        private static readonly System.Collections.Generic.HashSet<string> tracedTags =
-            new System.Collections.Generic.HashSet<string>();
-
-        /// <summary>崩溃日志：只留最近 64KB，避免无限长大</summary>
-        internal static void LogCrash(Exception ex, string source)
-        {
-            try
-            {
-                string dir = System.IO.Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "电脑幕布");
-                if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
-
-                string path = System.IO.Path.Combine(dir, "crash.log");
-                try
-                {
-                    System.IO.FileInfo fi = new System.IO.FileInfo(path);
-                    if (fi.Exists && fi.Length > 64 * 1024) System.IO.File.Delete(path);
-                }
-                catch { /* 日志自身失败时不再记录，避免递归 */ }
-
-                System.IO.File.AppendAllText(path,
-                    "==== " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  [" + source + "] ====\r\n"
-                    + (ex == null ? "(没有异常对象)" : ex.ToString()) + "\r\n\r\n",
-                    System.Text.Encoding.UTF8);
-            }
-            catch { /* 日志自身失败时不再记录，避免递归 */ }
-        }
-    }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
