@@ -12,6 +12,15 @@ using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+// 之前 exe 的文件版本一直是 0.0.0.0、描述为空，资源管理器属性里看不出这是什么。
+[assembly: System.Reflection.AssemblyTitle("电脑幕布")]
+[assembly: System.Reflection.AssemblyDescription("遮屏幕布 + 整点提醒")]
+[assembly: System.Reflection.AssemblyProduct("电脑幕布")]
+[assembly: System.Reflection.AssemblyVersion("1.9.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.9.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.9.0")]
+[assembly: System.Reflection.AssemblyCopyright("MIT License")]
+
 namespace ScreenCurtainTool
 {
     internal static class Native
@@ -41,6 +50,7 @@ namespace ScreenCurtainTool
         public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 
         public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        public static readonly IntPtr HWND_BROADCAST = new IntPtr(0xffff);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
@@ -103,6 +113,12 @@ namespace ScreenCurtainTool
 
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern int RegisterWindowMessage(string lpString);
     }
 
     internal class CurtainSettings
@@ -152,7 +168,13 @@ namespace ScreenCurtainTool
             return StringAlignment.Far;
         }
 
-        public static void DrawClock(Graphics g, RectangleF area, CurtainSettings s, float fontSize, float marginX, float marginY)
+        public static Font CreateFont(float pixelSize)
+        {
+            return new Font("Segoe UI", pixelSize, FontStyle.Bold, GraphicsUnit.Pixel);
+        }
+
+        /// <summary>font 由调用方持有并复用：幕布每秒重绘时不重复创建 GDI 字体句柄</summary>
+        public static void DrawClock(Graphics g, RectangleF area, CurtainSettings s, Font font, float marginX, float marginY)
         {
             string text = Text(s);
             bool dark = IsDark(s.CurtainColor);
@@ -160,7 +182,6 @@ namespace ScreenCurtainTool
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
-            using (Font font = new Font("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Pixel))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = Horizontal(s.ClockPos);
@@ -174,7 +195,7 @@ namespace ScreenCurtainTool
                     Math.Max(1f, area.Height - marginY * 2f));
 
                 RectangleF shadowRect = rect;
-                shadowRect.Offset(0, Math.Max(2f, fontSize * 0.03f));
+                shadowRect.Offset(0, Math.Max(2f, font.Size * 0.03f));
 
                 using (SolidBrush shadow = new SolidBrush(dark ? Color.FromArgb(70, 0, 0, 0) : Color.FromArgb(60, 255, 255, 255)))
                 {
@@ -216,6 +237,12 @@ namespace ScreenCurtainTool
         private readonly CurtainSettings settings;
         private readonly Timer clockTimer;
 
+        // 重绘只在“文字真的变了”的那一帧发生，所以这些资源可以一直复用，不必每帧重建
+        private string lastClockText = "";
+        private SolidBrush bgBrush;
+        private Font clockFont;
+        private float clockFontSize;
+
         /// <summary>鼠标穿透关闭时，右键幕布发出求救：请面板撤掉所有幕布</summary>
         public event EventHandler RescueRequested;
 
@@ -233,14 +260,45 @@ namespace ScreenCurtainTool
             Cursor = Cursors.Default;
 
             clockTimer = new Timer();
-            clockTimer.Interval = 200;
             clockTimer.Tick += clockTimer_Tick;
+            lastClockText = ClockRenderer.Text(settings);
+            RestartClockTimer();
+        }
+
+        /// <summary>
+        /// 旧版固定 200ms 重绘整屏，只显示时分时也每秒刷 5 次，纯属白烧显卡。
+        /// 现在按“显示内容什么时候会变”来排下一次重绘：显示秒 → 对齐到下一个整秒，
+        /// 只显示时分 → 对齐到下一分钟，不显示时钟 → 完全不排（提示文字是静态的）。
+        /// </summary>
+        private void RestartClockTimer()
+        {
+            clockTimer.Stop();
+            if (!settings.ShowClock) return;
+
+            DateTime now = DateTime.Now;
+            int due = 1000 - now.Millisecond;
+            if (!settings.ShowSeconds) due = (60 - now.Second) * 1000 - now.Millisecond;
+            if (due < 60) due = 60;   // 贴着边界时别原地空转，让这一帧稍晚一点到
+            clockTimer.Interval = due;
             clockTimer.Start();
         }
 
         private void clockTimer_Tick(object sender, EventArgs e)
         {
-            if (settings.ShowClock || settings.ShowHint) Invalidate();
+            RestartClockTimer();
+
+            string text = ClockRenderer.Text(settings);
+            if (text == lastClockText) return;
+            lastClockText = text;
+            Invalidate();
+        }
+
+        /// <summary>设置改了（开关时钟、时分/时分秒、字号、穿透）后重新排节拍并整屏刷一次</summary>
+        public void ApplyClock()
+        {
+            RestartClockTimer();
+            lastClockText = ClockRenderer.Text(settings);
+            Invalidate();
         }
 
         protected override bool ShowWithoutActivation
@@ -315,20 +373,41 @@ namespace ScreenCurtainTool
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
         }
 
+        private SolidBrush BackgroundBrush
+        {
+            get
+            {
+                if (bgBrush == null || bgBrush.Color.ToArgb() != settings.CurtainColor.ToArgb())
+                {
+                    if (bgBrush != null) bgBrush.Dispose();
+                    bgBrush = new SolidBrush(settings.CurtainColor);
+                }
+                return bgBrush;
+            }
+        }
+
+        private Font ClockFont(float pixelSize)
+        {
+            if (clockFont == null || Math.Abs(clockFontSize - pixelSize) > 0.5f)
+            {
+                if (clockFont != null) clockFont.Dispose();
+                clockFont = ClockRenderer.CreateFont(pixelSize);
+                clockFontSize = pixelSize;
+            }
+            return clockFont;
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            using (SolidBrush bg = new SolidBrush(settings.CurtainColor))
-            {
-                g.FillRectangle(bg, ClientRectangle);
-            }
+            g.FillRectangle(BackgroundBrush, ClientRectangle);
 
             if (settings.ShowClock)
             {
                 float scale = Math.Max(0.5f, Math.Min(2f, settings.TimeScale / 100f));
                 float size = Math.Max(36f, ClientSize.Height / 8f) * scale;
                 ClockRenderer.DrawClock(g, new RectangleF(0, 0, ClientSize.Width, ClientSize.Height), settings,
-                    size, ClientSize.Width * 0.05f, ClientSize.Height * 0.08f);
+                    ClockFont(size), ClientSize.Width * 0.05f, ClientSize.Height * 0.08f);
             }
 
             // 鼠标穿透关闭时即使关了快捷键提示，也要保留“右键撤掉”的救命提示
@@ -361,7 +440,12 @@ namespace ScreenCurtainTool
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && clockTimer != null) clockTimer.Dispose();
+            if (disposing)
+            {
+                if (clockTimer != null) clockTimer.Dispose();
+                if (clockFont != null) clockFont.Dispose();
+                if (bgBrush != null) bgBrush.Dispose();
+            }
             base.Dispose(disposing);
         }
     }
@@ -467,8 +551,11 @@ namespace ScreenCurtainTool
             {
                 float scale = Math.Max(0.5f, Math.Min(2f, settings.TimeScale / 100f));
                 float fontSize = Math.Max(15f, Height * 0.20f) * scale;
-                ClockRenderer.DrawClock(g, new RectangleF(0, 0, Width, Height), settings,
-                    fontSize, Width * 0.055f, Height * 0.09f);
+                using (Font f = ClockRenderer.CreateFont(fontSize))
+                {
+                    ClockRenderer.DrawClock(g, new RectangleF(0, 0, Width, Height), settings,
+                        f, Width * 0.055f, Height * 0.09f);
+                }
             }
         }
 
@@ -702,7 +789,12 @@ namespace ScreenCurtainTool
                     "ReminderSeconds=" + s.ReminderSeconds,
                     "ReminderOpacity=" + s.ReminderOpacity
                 };
-                System.IO.File.WriteAllLines(FilePath, lines, System.Text.Encoding.UTF8);
+                // 先写临时文件再整体替换：中途断电/被杀进程时，宁可留着上一份完整配置，
+                // 也不要把 settings.ini 写成半截（否则下次启动会读到一堆默认值）。
+                string tmp = FilePath + ".tmp";
+                System.IO.File.WriteAllLines(tmp, lines, System.Text.Encoding.UTF8);
+                if (System.IO.File.Exists(FilePath)) System.IO.File.Replace(tmp, FilePath, null);
+                else System.IO.File.Move(tmp, FilePath);
             }
             catch { }
         }
@@ -1188,7 +1280,10 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.8.16";
+        private const string AppVersion = "1.9.0";
+
+        // 整点过了这么久还没弹，就不再补弹（睡眠唤醒、系统卡顿在 1 分钟内仍然照弹）
+        private const double ReminderGraceSeconds = 60.0;
 
         private readonly CurtainSettings settings = new CurtainSettings();
         private readonly List<CurtainForm> curtains = new List<CurtainForm>();
@@ -1226,6 +1321,8 @@ namespace ScreenCurtainTool
         private Timer reminderTimer;
         private ReminderSession reminderSession;
         private string lastReminderHour = "";
+        private DateTime nextReminderAt = DateTime.MinValue;   // 下一个整点的时间戳；MinValue = 还没排定
+        private Timer saveTimer;                                // 设置写盘防抖
         private string panelHotkeyText = "Ctrl+Alt+P";
         private Timer keepOnTopTimer;
         private ToolTip tips;
@@ -1889,8 +1986,9 @@ namespace ScreenCurtainTool
                 if (reminderDot != null) reminderDot.ForeColor = Color.FromArgb(180, 180, 180);
                 return;
             }
-            DateTime next = NextHour(DateTime.Now);
-            TimeSpan left = next - DateTime.Now;
+            DateTime now = DateTime.Now;
+            DateTime next = nextReminderAt > now ? nextReminderAt : NextHour(now);
+            TimeSpan left = next - now;
             if (left < TimeSpan.Zero) left = TimeSpan.Zero;
             lblReminderNext.Text = "下次 " + next.ToString("HH:mm") + " · " + LeftText(left);
             lblReminderNext.ForeColor = Color.FromArgb(70, 70, 70);
@@ -1901,23 +1999,48 @@ namespace ScreenCurtainTool
         {
             DateTime now = DateTime.Now;
 
-            if (settings.ReminderOn && now.Minute == 0 && now.Second <= 5)
+            if (settings.ReminderOn)
             {
-                string key = now.ToString("yyyyMMddHH");
-                if (key != lastReminderHour)
+                if (nextReminderAt == DateTime.MinValue) nextReminderAt = NextHour(now);
+
+                // 用“下一个整点的时间戳”驱动，而不是“分钟==0 且 秒<=5”这种 5 秒窗口：
+                // 系统卡顿、刚睡醒、消息循环晚到几秒都不会像以前那样静默漏掉这一次整点。
+                if (now >= nextReminderAt)
                 {
-                    lastReminderHour = key;
-                    ShowReminder(ReminderTimeText(), settings.ReminderSeconds, settings.ReminderChime);
+                    DateTime due = nextReminderAt;
+                    nextReminderAt = due.AddHours(1);
+                    // 睡了很久才醒：把目标一路推到现在之后，只补最近这一次（迟到超过容差就不弹）
+                    int guard = 0;
+                    while (nextReminderAt <= now && guard++ < 400) nextReminderAt = nextReminderAt.AddHours(1);
+                    if (nextReminderAt <= now) nextReminderAt = NextHour(now);
+
+                    double late = (now - due).TotalSeconds;
+                    string key = due.ToString("yyyyMMddHH");
+                    if (late <= ReminderGraceSeconds && key != lastReminderHour)
+                    {
+                        lastReminderHour = key;
+                        ShowReminder(ReminderTimeText(due), settings.ReminderSeconds, settings.ReminderChime);
+                    }
                 }
+            }
+            else
+            {
+                nextReminderAt = DateTime.MinValue;
+                lastReminderHour = "";
             }
 
             // 只在本面板看得见时刷新那行小字，省得白跑
             if (Visible && lblReminderNext != null) UpdateReminderStatus();
         }
 
+        private string ReminderTimeText(DateTime at)
+        {
+            return at.ToString(settings.ReminderShowSeconds ? "HH:mm:ss" : "HH:mm");
+        }
+
         private string ReminderTimeText()
         {
-            return settings.ReminderShowSeconds ? DateTime.Now.ToString("HH:mm:ss") : DateTime.Now.ToString("HH:mm");
+            return ReminderTimeText(DateTime.Now);
         }
 
         private void btnReminderPreview_Click(object sender, EventArgs e)
@@ -2137,7 +2260,7 @@ namespace ScreenCurtainTool
             if (!ready) return;
             settings.TimeScale = tbClockSize.Value;
             SyncAll();
-            SettingsStore.Save(settings);
+            QueueSave();
         }
 
         private void tbReminderSize_ValueChanged(object sender, EventArgs e)
@@ -2145,7 +2268,7 @@ namespace ScreenCurtainTool
             lblReminderSizeValue.Text = tbReminderSize.Value + "%";
             if (!ready) return;
             settings.ReminderTimeScale = tbReminderSize.Value;
-            SettingsStore.Save(settings);
+            QueueSave();
         }
 
         private void tbTransparency_ValueChanged(object sender, EventArgs e)
@@ -2162,6 +2285,34 @@ namespace ScreenCurtainTool
             lblReminderOpacityValue.Text = tbReminderOpacity.Value + "%";
             if (!ready) return;
             settings.ReminderOpacity = tbReminderOpacity.Value;
+            QueueSave();
+        }
+
+        /// <summary>
+        /// 设置写盘防抖：拖滑块时每变化一格都落盘会卡手，还会把 ini 反复重写。
+        /// 这里攒 400ms，松手或停顿一下才真正写一次。
+        /// </summary>
+        private void QueueSave()
+        {
+            if (saveTimer == null)
+            {
+                saveTimer = new Timer();
+                saveTimer.Interval = 400;
+                saveTimer.Tick += delegate
+                {
+                    saveTimer.Stop();
+                    SettingsStore.Save(settings);
+                };
+            }
+            saveTimer.Stop();
+            saveTimer.Start();
+        }
+
+        /// <summary>退出/收进托盘/真正要落盘的地方：把还没写的那次立刻补上</summary>
+        private void FlushPendingSave()
+        {
+            if (saveTimer == null || !saveTimer.Enabled) return;
+            saveTimer.Stop();
             SettingsStore.Save(settings);
         }
 
@@ -2300,7 +2451,8 @@ namespace ScreenCurtainTool
                 curtains[i].ApplyColor();
                 curtains[i].ApplyAlpha();
                 curtains[i].ApplyClickThrough();
-                curtains[i].Invalidate();
+                // ApplyClock 内部会按新的“是否显示秒”重新排重绘节拍，并整屏刷一次
+                curtains[i].ApplyClock();
             }
             RaisePanel();
         }
@@ -2518,8 +2670,28 @@ namespace ScreenCurtainTool
 
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Items.Add("显示设置面板", null, delegate { ShowPanel(); });
+
+            ToolStripMenuItem miCurtain = new ToolStripMenuItem("显示幕布");
+            miCurtain.Click += delegate
+            {
+                if (curtains.Count > 0) HideCurtainForms();
+                else ShowCurtain();
+            };
+            menu.Items.Add(miCurtain);
+
+            ToolStripMenuItem miReminder = new ToolStripMenuItem("暂停整点提醒");
+            miReminder.Click += delegate { chkReminder.Checked = !chkReminder.Checked; };
+            menu.Items.Add(miReminder);
+
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出", null, delegate { ExitApp(); });
+
+            // 右键菜单弹出来时按当前状态改文案，不用点一次才知道是开还是关
+            menu.Opening += delegate
+            {
+                miCurtain.Text = curtains.Count > 0 ? "撤掉幕布" : "显示幕布";
+                miReminder.Text = chkReminder.Checked ? "暂停整点提醒" : "恢复整点提醒";
+            };
             tray.ContextMenuStrip = menu;
         }
 
@@ -2611,6 +2783,7 @@ namespace ScreenCurtainTool
             // 关闭面板时强制恢复穿透，宁可幕布挡不住鼠标，也不能把电脑锁死。
             bool restoredClickThrough = RestoreClickThroughIfNeeded();
 
+            FlushPendingSave();
             SettingsStore.Save(settings);
             Hide();
 
@@ -2664,6 +2837,8 @@ namespace ScreenCurtainTool
             try
             {
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged += SystemEvents_DisplaySettingsChanged;
+                Microsoft.Win32.SystemEvents.PowerModeChanged += SystemEvents_PowerModeChanged;
+                Microsoft.Win32.SystemEvents.TimeChanged += SystemEvents_TimeChanged;
             }
             catch { }
         }
@@ -2698,6 +2873,31 @@ namespace ScreenCurtainTool
             if (Visible) EnsureOnScreen();
         }
 
+        /// <summary>睡眠期间 1 秒定时器是停摆的，醒来先重新锚定整点，再补判一次</summary>
+        private void SystemEvents_PowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode != PowerModes.Resume) return;
+
+            nextReminderAt = NextHour(DateTime.Now);
+            try { reminderTimer_Tick(null, EventArgs.Empty); } catch { }
+
+            // 唤醒后幕布的几何和层级都可能失效，重建一遍最稳
+            if (curtains.Count > 0) ShowCurtain();
+            if (Visible)
+            {
+                EnsureOnScreen();
+                RaisePanel();
+            }
+        }
+
+        /// <summary>系统时间被改（含时区/DST）后，原来算好的整点已经不对了，重锚一次</summary>
+        private void SystemEvents_TimeChanged(object sender, EventArgs e)
+        {
+            nextReminderAt = NextHour(DateTime.Now);
+            lastReminderHour = "";
+            if (Visible) UpdateReminderStatus();
+        }
+
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
@@ -2720,6 +2920,7 @@ namespace ScreenCurtainTool
                 return;
             }
 
+            FlushPendingSave();
             SettingsStore.Save(settings);
             HideCurtainForms();
             CloseReminder();
@@ -2732,6 +2933,8 @@ namespace ScreenCurtainTool
             try
             {
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= SystemEvents_DisplaySettingsChanged;
+                Microsoft.Win32.SystemEvents.PowerModeChanged -= SystemEvents_PowerModeChanged;
+                Microsoft.Win32.SystemEvents.TimeChanged -= SystemEvents_TimeChanged;
             }
             catch { }
             if (tray != null) tray.Visible = false;
@@ -2751,6 +2954,13 @@ namespace ScreenCurtainTool
 
         protected override void WndProc(ref Message m)
         {
+            // 第二个实例启动时广播过来：说明用户又双击了一次 exe，把面板叫出来即可
+            if (Program.ShowPanelMessage != 0 && m.Msg == Program.ShowPanelMessage)
+            {
+                ShowPanel();
+                return;
+            }
+
             if (m.Msg == Native.WM_HOTKEY)
             {
                 int id = m.WParam.ToInt32();
@@ -2776,6 +2986,14 @@ namespace ScreenCurtainTool
 
     internal static class Program
     {
+        private const string InstanceMutexName = @"Local\ScreenCurtainTool.SingleInstance";
+
+        private static System.Threading.Mutex instanceMutex;
+        private static int showPanelMessage;
+
+        /// <summary>第二个实例用它广播“把面板叫出来”；0 表示注册失败</summary>
+        internal static int ShowPanelMessage { get { return showPanelMessage; } }
+
         [STAThread]
         private static void Main(string[] args)
         {
@@ -2784,6 +3002,18 @@ namespace ScreenCurtainTool
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+
+            // 以前所有 catch 都是空的，出问题时程序一消失现场也没了。
+            // 这里兜住没被接住的异常，统一写 %APPDATA%\电脑幕布\crash.log。
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs e)
+            {
+                LogCrash(e.Exception, "界面线程");
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
+            {
+                LogCrash(e.ExceptionObject as Exception, "后台线程");
+            };
 
             bool testMode = false;
             bool snapshotMode = false;
@@ -2846,7 +3076,71 @@ namespace ScreenCurtainTool
                 return;
             }
 
-            Application.Run(new ControlPanel(startInTray));
+            // 单实例：双击第二次 exe 时不再起第二个进程（否则两套托盘图标、热键注册失败、两个面板抢同一份配置）
+            if (!EnsureSingleInstance()) return;
+
+            try
+            {
+                Application.Run(new ControlPanel(startInTray));
+            }
+            finally
+            {
+                ReleaseInstanceMutex();
+            }
+        }
+
+        private static bool EnsureSingleInstance()
+        {
+            showPanelMessage = Native.RegisterWindowMessage("ScreenCurtainTool.ShowPanel");
+
+            bool createdNew;
+            instanceMutex = new System.Threading.Mutex(true, InstanceMutexName, out createdNew);
+            if (createdNew) return true;
+
+            // 已有实例在跑：广播一条消息让它把面板叫到前台，自己直接退出
+            try
+            {
+                if (showPanelMessage != 0)
+                    Native.PostMessage(Native.HWND_BROADCAST, showPanelMessage, IntPtr.Zero, IntPtr.Zero);
+            }
+            catch { }
+
+            try { instanceMutex.Dispose(); } catch { }
+            instanceMutex = null;
+            return false;
+        }
+
+        private static void ReleaseInstanceMutex()
+        {
+            if (instanceMutex == null) return;
+            try { instanceMutex.ReleaseMutex(); } catch { }
+            try { instanceMutex.Dispose(); } catch { }
+            instanceMutex = null;
+        }
+
+        /// <summary>崩溃日志：只留最近 64KB，避免无限长大</summary>
+        internal static void LogCrash(Exception ex, string source)
+        {
+            try
+            {
+                string dir = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "电脑幕布");
+                if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
+
+                string path = System.IO.Path.Combine(dir, "crash.log");
+                try
+                {
+                    System.IO.FileInfo fi = new System.IO.FileInfo(path);
+                    if (fi.Exists && fi.Length > 64 * 1024) System.IO.File.Delete(path);
+                }
+                catch { }
+
+                System.IO.File.AppendAllText(path,
+                    "==== " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  [" + source + "] ====\r\n"
+                    + (ex == null ? "(没有异常对象)" : ex.ToString()) + "\r\n\r\n",
+                    System.Text.Encoding.UTF8);
+            }
+            catch { }
         }
     }
 }
