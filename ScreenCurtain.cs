@@ -16,9 +16,9 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("电脑幕布")]
 [assembly: System.Reflection.AssemblyDescription("遮屏幕布 + 整点提醒")]
 [assembly: System.Reflection.AssemblyProduct("电脑幕布")]
-[assembly: System.Reflection.AssemblyVersion("1.9.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.9.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.9.0")]
+[assembly: System.Reflection.AssemblyVersion("1.9.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.9.1.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.9.1")]
 [assembly: System.Reflection.AssemblyCopyright("MIT License")]
 
 namespace ScreenCurtainTool
@@ -119,6 +119,40 @@ namespace ScreenCurtainTool
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern int RegisterWindowMessage(string lpString);
+
+        // Windows 10 1607+；老系统没有这个导出，调用处必须兜住
+        [DllImport("user32.dll")]
+        public static extern uint GetDpiForWindow(IntPtr hWnd);
+    }
+
+    /// <summary>
+    /// 自绘用的 DPI 换算。WinForms 只会按 DPI 缩放控件的 Bounds 和 Point 字号，
+    /// OnPaint 里那些硬编码像素（分割线、色条、九宫格间距……）不会跟着变，
+    /// 所以统一按“窗口当前实际 DPI / 96”算一遍。100% 缩放下结果与原值完全一致。
+    /// </summary>
+    internal static class Ui
+    {
+        public static float ScaleOf(Control c)
+        {
+            if (c != null && c.IsHandleCreated)
+            {
+                try
+                {
+                    uint dpi = Native.GetDpiForWindow(c.Handle);
+                    if (dpi > 0) return dpi / 96f;
+                }
+                catch { }
+            }
+            return 1f;
+        }
+
+        public static int Px(Graphics g, float value)
+        {
+            float s = g == null ? 1f : g.DpiX / 96f;
+            int v = (int)Math.Round(value * s);
+            if (v < 1 && value > 0) v = 1;
+            return v;
+        }
     }
 
     internal class CurtainSettings
@@ -306,6 +340,25 @@ namespace ScreenCurtainTool
             get { return true; }
         }
 
+        private const int WM_DPICHANGED = 0x02E0;
+
+        /// <summary>
+        /// 换屏或改缩放后，WinForms 会按系统建议的矩形调整窗口大小；
+        /// 幕布必须始终严格铺满整块屏，所以拿到消息后按屏幕重铺一次。
+        /// </summary>
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg != WM_DPICHANGED || !IsHandleCreated) return;
+            try
+            {
+                Screen sc = Screen.FromHandle(Handle);
+                if (sc != null && Bounds != sc.Bounds) Bounds = sc.Bounds;
+            }
+            catch { }
+            ApplyClock();
+        }
+
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
@@ -337,8 +390,7 @@ namespace ScreenCurtainTool
         }
 
         public void ApplyAlpha()
-        {
-            int t = settings.Transparency;
+        {            int t = settings.Transparency;
             if (t < 0) t = 0;
             if (t > 95) t = 95;
             byte alpha = (byte)Math.Round(255.0 * (100 - t) / 100.0);
@@ -511,7 +563,7 @@ namespace ScreenCurtainTool
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (GraphicsPath path = ClockRenderer.RoundedRect(r, 8))
+            using (GraphicsPath path = ClockRenderer.RoundedRect(r, Ui.Px(g, 8)))
             {
                 using (LinearGradientBrush backdrop = new LinearGradientBrush(r, Color.FromArgb(32, 74, 122), Color.FromArgb(14, 34, 58), 90f))
                 {
@@ -573,7 +625,10 @@ namespace ScreenCurtainTool
     internal class PositionPad : Control
     {
         private int selected = 4;
-        private const int CaptionHeight = 16;
+
+        // 这两个值原来写死成 16 / 4，高 DPI 下命中区和绘制会一起错位，改成按 DPI 现算
+        private int captionHeight = 16;
+        private int cellGap = 4;
 
         public string Caption = "";
 
@@ -598,14 +653,21 @@ namespace ScreenCurtainTool
             }
         }
 
+        private void UpdateMetrics()
+        {
+            float s = Ui.ScaleOf(this);
+            captionHeight = Math.Max(10, (int)Math.Round(16 * s));
+            cellGap = Math.Max(2, (int)Math.Round(4 * s));
+        }
+
         private int CellAt(int x, int y)
         {
-            const int gap = 4;
-            int cw = (Width - gap * 2) / 3;
-            int ch = (Height - CaptionHeight - gap * 2) / 3;
-            int gy = Math.Max(0, y - CaptionHeight);
-            int col = x / Math.Max(1, cw + gap);
-            int row = gy / Math.Max(1, ch + gap);
+            UpdateMetrics();
+            int cw = (Width - cellGap * 2) / 3;
+            int ch = (Height - captionHeight - cellGap * 2) / 3;
+            int gy = Math.Max(0, y - captionHeight);
+            int col = x / Math.Max(1, cw + cellGap);
+            int row = gy / Math.Max(1, ch + cellGap);
             if (col > 2) col = 2;
             if (row > 2) row = 2;
             return row * 3 + col;
@@ -621,30 +683,30 @@ namespace ScreenCurtainTool
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            UpdateMetrics();
 
             if (!string.IsNullOrEmpty(Caption))
             {
                 using (Font f = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point))
                 {
                     TextRenderer.DrawText(g, Caption, f,
-                        new Rectangle(0, 0, Width, CaptionHeight),
+                        new Rectangle(0, 0, Width, captionHeight),
                         Color.FromArgb(110, 110, 110), TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
                 }
             }
 
-            const int gap = 4;
-            int cw = (Width - gap * 2) / 3;
-            int ch = (Height - CaptionHeight - gap * 2) / 3;
+            int cw = (Width - cellGap * 2) / 3;
+            int ch = (Height - captionHeight - cellGap * 2) / 3;
 
             for (int row = 0; row < 3; row++)
             {
                 for (int col = 0; col < 3; col++)
                 {
                     int idx = row * 3 + col;
-                    Rectangle cell = new Rectangle(col * (cw + gap), CaptionHeight + row * (ch + gap), cw, ch);
+                    Rectangle cell = new Rectangle(col * (cw + cellGap), captionHeight + row * (ch + cellGap), cw, ch);
                     bool isSelected = idx == selected;
 
-                    using (GraphicsPath path = ClockRenderer.RoundedRect(cell, 4))
+                    using (GraphicsPath path = ClockRenderer.RoundedRect(cell, Ui.Px(g, 4)))
                     using (SolidBrush fill = new SolidBrush(isSelected ? Color.FromArgb(0, 120, 212) : Color.FromArgb(233, 233, 233)))
                     using (Pen pen = new Pen(isSelected ? Color.FromArgb(0, 120, 212) : Color.FromArgb(208, 208, 208)))
                     {
@@ -652,7 +714,7 @@ namespace ScreenCurtainTool
                         g.DrawPath(pen, path);
                     }
 
-                    int dot = isSelected ? 6 : 4;
+                    int dot = isSelected ? Ui.Px(g, 6) : Ui.Px(g, 4);
                     using (SolidBrush dotBrush = new SolidBrush(isSelected ? Color.White : Color.FromArgb(146, 146, 146)))
                     {
                         g.FillEllipse(dotBrush, cell.X + (cell.Width - dot) / 2f, cell.Y + (cell.Height - dot) / 2f, dot, dot);
@@ -1191,7 +1253,8 @@ namespace ScreenCurtainTool
             base.OnResize(e);
             if (Width > 8 && Height > 8)
             {
-                using (GraphicsPath path = RoundedRect(new Rectangle(0, 0, Width, Height), 8))
+                using (Graphics g = CreateGraphics())
+                using (GraphicsPath path = RoundedRect(new Rectangle(0, 0, Width, Height), Ui.Px(g, 8)))
                 {
                     Region old = Region;
                     Region = new Region(path);
@@ -1217,7 +1280,9 @@ namespace ScreenCurtainTool
             base.OnPaint(e);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
-            using (GraphicsPath path = RoundedRect(new Rectangle(1, 1, Width - 2, Height - 2), 8))
+            int edge = Ui.Px(e.Graphics, 1);
+            int radius = Ui.Px(e.Graphics, 8);
+            using (GraphicsPath path = RoundedRect(new Rectangle(edge, edge, Width - edge * 2, Height - edge * 2), radius))
             using (Pen pen = new Pen(Color.FromArgb(225, 225, 225)))
             {
                 e.Graphics.DrawPath(pen, path);
@@ -1225,20 +1290,22 @@ namespace ScreenCurtainTool
 
             if (!ShowHeader) return;
 
+            int lineY = Ui.Px(e.Graphics, 38);
             using (Pen divider = new Pen(Color.FromArgb(238, 238, 238)))
             {
-                e.Graphics.DrawLine(divider, 16, 38, Width - 17, 38);
+                e.Graphics.DrawLine(divider, Ui.Px(e.Graphics, 16), lineY, Width - Ui.Px(e.Graphics, 17), lineY);
             }
 
             using (SolidBrush accent = new SolidBrush(Accent))
             {
-                e.Graphics.FillRectangle(accent, 16, 15, 3, 16);
+                e.Graphics.FillRectangle(accent, Ui.Px(e.Graphics, 16), Ui.Px(e.Graphics, 15),
+                    Ui.Px(e.Graphics, 3), Ui.Px(e.Graphics, 16));
             }
 
             using (Font titleFont = new Font("Microsoft YaHei UI", 10.5F, FontStyle.Bold, GraphicsUnit.Point))
             using (SolidBrush titleBrush = new SolidBrush(Color.FromArgb(32, 32, 32)))
             {
-                e.Graphics.DrawString(Title, titleFont, titleBrush, 26f, 11f);
+                e.Graphics.DrawString(Title, titleFont, titleBrush, Ui.Px(e.Graphics, 26), Ui.Px(e.Graphics, 11));
             }
 
             if (Subtitle.Length > 0)
@@ -1249,8 +1316,9 @@ namespace ScreenCurtainTool
                 {
                     sf.Alignment = StringAlignment.Far;
                     sf.LineAlignment = StringAlignment.Near;
+                    int left = Ui.Px(e.Graphics, 140);
                     e.Graphics.DrawString(Subtitle, subFont, subBrush,
-                        new RectangleF(140f, 16f, Width - 156f, 20f), sf);
+                        new RectangleF(left, Ui.Px(e.Graphics, 16), Width - left - Ui.Px(e.Graphics, 16), Ui.Px(e.Graphics, 20)), sf);
                 }
             }
         }
@@ -1280,7 +1348,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.9.0";
+        private const string AppVersion = "1.9.1";
 
         // 整点过了这么久还没弹，就不再补弹（睡眠唤醒、系统卡顿在 1 分钟内仍然照弹）
         private const double ReminderGraceSeconds = 60.0;
