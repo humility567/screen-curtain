@@ -176,7 +176,9 @@ namespace ScreenCurtainTool
         }
 
         public void ApplyAlpha()
-        {            int t = settings.Transparency;
+        {
+            // 透明度也按这块屏取：多屏各自一套颜色 / 透明度后，一块屏改浓度不会带上另一块
+            int t = settings.TransparencyForScreen(deviceName);
             if (t < 0) t = 0;
             if (t > 95) t = 95;
             byte alpha = (byte)Math.Round(255.0 * (100 - t) / 100.0);

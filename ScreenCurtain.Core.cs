@@ -16,9 +16,9 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("电脑幕布")]
 [assembly: System.Reflection.AssemblyDescription("遮屏幕布 + 整点提醒")]
 [assembly: System.Reflection.AssemblyProduct("电脑幕布")]
-[assembly: System.Reflection.AssemblyVersion("1.10.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.10.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.10.0")]
+[assembly: System.Reflection.AssemblyVersion("1.11.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.11.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.11.0")]
 [assembly: System.Reflection.AssemblyCopyright("MIT License")]
 
 namespace ScreenCurtainTool
@@ -112,6 +112,12 @@ namespace ScreenCurtainTool
         [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetDesktopWindow();
+
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
 
@@ -173,6 +179,13 @@ namespace ScreenCurtainTool
         public static DateTime NextDue(CurtainSettings s, DateTime now)
         {
             DateTime slot;
+            if (s.ReminderMode == "at")
+            {
+                // 每天固定时刻：今天这个点还没过（或刚过几秒）就算今天，否则明天
+                slot = now.Date.Add(AtTimeOfDay(s));
+                if (now - slot > TimeSpan.FromSeconds(RecentWindowSeconds)) slot = slot.AddDays(1);
+                return slot;
+            }
             if (s.ReminderIsInterval)
             {
                 int step = s.ReminderIntervalMinutes;
@@ -195,14 +208,51 @@ namespace ScreenCurtainTool
         /// <summary>从某个提醒点往后推一格</summary>
         public static DateTime NextAfter(CurtainSettings s, DateTime slot)
         {
+            if (s.ReminderMode == "at") return slot.AddDays(1);
             if (s.ReminderIsInterval) return slot.AddMinutes(s.ReminderIntervalMinutes);
             if (s.ReminderMode == "half") return slot.AddMinutes(30);
             return slot.AddHours(1);
         }
 
+        /// <summary>"14:30" → 当天 14:30 的偏移；写坏了退回 09:00</summary>
+        public static TimeSpan AtTimeOfDay(CurtainSettings s)
+        {
+            TimeSpan t;
+            if (TryParseTimeOfDay(s.ReminderAt, out t)) return t;
+            return new TimeSpan(9, 0, 0);
+        }
+
+        /// <summary>解析 HH:mm（也接受 H:mm、8:5 这种随手写法）</summary>
+        public static bool TryParseTimeOfDay(string text, out TimeSpan value)
+        {
+            value = TimeSpan.Zero;
+            if (string.IsNullOrEmpty(text)) return false;
+            string[] parts = text.Trim().Split(':');
+            if (parts.Length != 2) return false;
+            int h, m;
+            if (!int.TryParse(parts[0].Trim(), out h)) return false;
+            if (!int.TryParse(parts[1].Trim(), out m)) return false;
+            if (h < 0 || h > 23 || m < 0 || m > 59) return false;
+            value = new TimeSpan(h, m, 0);
+            return true;
+        }
+
+        /// <summary>「还有多久」的中文说法（面板小字与自检共用）</summary>
+        public static string LeftText(TimeSpan span)
+        {
+            if (span.TotalMinutes < 1) return "不到 1 分钟后";
+            if (span.TotalHours < 1) return ((int)Math.Round(span.TotalMinutes)) + " 分钟后";
+            return ((int)span.TotalHours + " 小时 " + span.Minutes + " 分钟后");
+        }
+
         /// <summary>提醒频率的中文说法（面板小字 / 托盘提示共用）</summary>
         public static string ModeText(CurtainSettings s)
         {
+            if (s.ReminderMode == "at")
+            {
+                TimeSpan at = AtTimeOfDay(s);
+                return "每天 " + ((int)at.TotalHours).ToString("00") + ":" + at.Minutes.ToString("00");
+            }
             if (s.ReminderIsInterval) return "每 " + s.ReminderIntervalMinutes + " 分钟";
             if (s.ReminderMode == "half") return "整点与半点";
             return "每到整点";
@@ -215,8 +265,8 @@ namespace ScreenCurtainTool
     /// </summary>
     internal static class ReminderModeUi
     {
-        public static readonly string[] Keys = new string[] { "hour", "half", "5", "15", "30", "60" };
-        public static readonly string[] Labels = new string[] { "每到整点", "整点与半点", "每 5 分钟", "每 15 分钟", "每 30 分钟", "每 60 分钟" };
+        public static readonly string[] Keys = new string[] { "hour", "half", "at", "5", "15", "30", "60" };
+        public static readonly string[] Labels = new string[] { "每到整点", "整点与半点", "每天指定时刻", "每 5 分钟", "每 15 分钟", "每 30 分钟", "每 60 分钟" };
 
         /// <summary>
         /// 该选中第几条。返回 Keys.Length 表示「手改 ini 写了个 1～720 的自定义分钟数」，
@@ -358,6 +408,22 @@ namespace ScreenCurtainTool
             return CurtainColor;
         }
         public int Transparency = 25;      // 0 - 95，数值越大越透明
+
+        // 分屏独立透明度：设备名 → 0-95；没条目就跟着 Transparency 走
+        public Dictionary<string, int> PerScreenTransparency = new Dictionary<string, int>();
+
+        /// <summary>这块屏实际该用的透明度</summary>
+        public int TransparencyForScreen(string deviceName)
+        {
+            if (!string.IsNullOrEmpty(deviceName))
+            {
+                int t;
+                if (PerScreenTransparency.TryGetValue(deviceName, out t))
+                    return Math.Max(0, Math.Min(95, t));
+            }
+            return Math.Max(0, Math.Min(95, Transparency));
+        }
+
         public string ScreenKey = "ALL";   // "ALL" 或显示器设备名
         public bool ShowClock = true;
         public bool ShowSeconds = true;
@@ -376,11 +442,15 @@ namespace ScreenCurtainTool
         public string ReminderScreenKey = ""; // "ALL" 或显示器设备名；空 = 跟随幕布的显示屏幕
         public Color ReminderColor = Color.Empty; // 提醒幕布自己的颜色；Empty = 尚未初始化，取幕布颜色
 
-        // 提醒频率："hour" 每到整点 / "half" 整点+半点 / "5" / "15" / "30" / "60" 每 N 分钟
+        // 提醒频率："hour" 每到整点 / "half" 整点+半点 / "5" / "15" / "30" / "60" 每 N 分钟 / "at" 每天固定时刻
         public string ReminderMode = "hour";
+        public string ReminderAt = "09:00";   // ReminderMode = "at" 时每天几点提醒，HH:mm
 
         // 自动撤幕：0 = 不自动；否则幕布盖上多少分钟后自己撤掉
         public int AutoHideMinutes = 0;
+
+        // 前台跑全屏程序（游戏/播放器/PPT）时自动把幕布让开，退出全屏再自己盖回来
+        public bool YieldFullscreen = false;
 
         // 快捷键：文本形式存盘（"Ctrl+Alt+B"），空串表示用默认值
         public string HotkeyToggle = "Ctrl+Alt+B";   // 开关幕布
@@ -535,6 +605,12 @@ namespace ScreenCurtainTool
         /// <summary>上一次写盘失败的原因；成功后置回 null。面板据此给用户弹一次提示。</summary>
         internal static string LastSaveError;
 
+        /// <summary>
+        /// 只读模式：--snapshot / --snapshot-dialog 这类"只是为了渲一张图"的运行必须打开它。
+        /// 否则面板一初始化就会把演示状态写回用户真正的 settings.ini（踩过一次，用户配色被冲掉了）。
+        /// </summary>
+        internal static bool ReadOnly;
+
         private static string FilePath
         {
             get
@@ -546,7 +622,6 @@ namespace ScreenCurtainTool
 
         public static void Load(CurtainSettings s)
         {
-            HotkeyCombo dummyHotkey;   // 只为 TryParse 的 out 参数占个位
             try
             {
                 if (!System.IO.File.Exists(FilePath)) return;
@@ -558,86 +633,7 @@ namespace ScreenCurtainTool
                     if (idx <= 0) continue;
                     string k = line.Substring(0, idx).Trim();
                     string v = line.Substring(idx + 1).Trim();
-
-                    // 分屏配色：ScreenColor.<设备名>=RRGGBB
-                    if (k.StartsWith("ScreenColor.", StringComparison.Ordinal))
-                    {
-                        string dev = k.Substring("ScreenColor.".Length).Trim();
-                        if (dev.Length > 0) s.PerScreenColors[dev] = ParseColor(v, s.CurtainColor);
-                        continue;
-                    }
-                    switch (k)
-                    {
-                        case "Color": s.CurtainColor = ParseColor(v, s.CurtainColor); break;
-                        case "Transparency":
-                            {
-                                int t;
-                                if (int.TryParse(v, out t)) s.Transparency = Math.Max(0, Math.Min(95, t));
-                                break;
-                            }
-                        case "Screen": if (v.Length > 0) s.ScreenKey = v; break;
-                        case "ShowClock": s.ShowClock = v == "1"; break;
-                        case "ShowSeconds": s.ShowSeconds = v == "1"; break;
-                        case "ShowHint": s.ShowHint = v == "1"; break;
-                        case "ClickThrough": s.ClickThrough = v == "1"; break;
-                        case "ClockPos":
-                            {
-                                int p;
-                                if (int.TryParse(v, out p) && p >= 0 && p <= 8) s.ClockPos = p;
-                                break;
-                            }
-                        case "TimeScale":
-                            {
-                                int scale;
-                                if (int.TryParse(v, out scale)) s.TimeScale = Math.Max(50, Math.Min(200, scale));
-                                break;
-                            }
-                        case "ReminderTimeScale":
-                            {
-                                int scale;
-                                if (int.TryParse(v, out scale)) s.ReminderTimeScale = Math.Max(50, Math.Min(200, scale));
-                                break;
-                            }
-                        case "ReminderShowSeconds": s.ReminderShowSeconds = v == "1"; break;
-                        case "ReminderOn": s.ReminderOn = v == "1"; break;
-                        case "ReminderChime": s.ReminderChime = v == "1"; break;
-                        case "ReminderScreen": if (v.Length > 0) s.ReminderScreenKey = v; break;
-                        case "ReminderColor": s.ReminderColor = v.Length > 0 ? ParseColor(v, s.CurtainColor) : Color.Empty; break;
-                        case "ReminderSeconds":
-                            {
-                                int sec;
-                                if (int.TryParse(v, out sec) && sec >= 2 && sec <= 60) s.ReminderSeconds = sec;
-                                break;
-                            }
-                        case "ReminderOpacity":
-                            {
-                                int op;
-                                if (int.TryParse(v, out op)) s.ReminderOpacity = Math.Max(10, Math.Min(100, op));
-                                break;
-                            }
-                        case "ReminderMode":
-                            {
-                                string mode = (v ?? "").Trim().ToLowerInvariant();
-                                int m;
-                                if (mode == "hour" || mode == "half") s.ReminderMode = mode;
-                                else if (int.TryParse(mode, out m) && m >= 1 && m <= 720) s.ReminderMode = m.ToString();
-                                break;
-                            }
-                        case "AutoHideMinutes":
-                            {
-                                int min;
-                                if (int.TryParse(v, out min)) s.AutoHideMinutes = Math.Max(0, Math.Min(720, min));
-                                break;
-                            }
-                        case "HotkeyToggle": if (HotkeyCombo.TryParse(v, out dummyHotkey)) s.HotkeyToggle = dummyHotkey.ToText(); break;
-                        case "HotkeyPanel": if (HotkeyCombo.TryParse(v, out dummyHotkey)) s.HotkeyPanel = dummyHotkey.ToText(); break;
-                        case "HotkeyQuit": if (HotkeyCombo.TryParse(v, out dummyHotkey)) s.HotkeyQuit = dummyHotkey.ToText(); break;
-                        case "AreaMode": s.AreaMode = v == "1"; break;
-                        case "AreaLeft": s.AreaLeft = ParseRatio(v, s.AreaLeft); break;
-                        case "AreaTop": s.AreaTop = ParseRatio(v, s.AreaTop); break;
-                        case "AreaWidth": s.AreaWidth = ParseRatio(v, s.AreaWidth); break;
-                        case "AreaHeight": s.AreaHeight = ParseRatio(v, s.AreaHeight); break;
-                    }
+                    ApplySetting(s, k, v);
                 }
                 // 老配置没有 ReminderScreen：默认跟随幕布的显示屏幕，保持原有行为
                 if (string.IsNullOrEmpty(s.ReminderScreenKey)) s.ReminderScreenKey = s.ScreenKey;
@@ -647,8 +643,118 @@ namespace ScreenCurtainTool
             catch (Exception ex) { Program.LogOnce("配置:读取失败（已回退默认值）", ex); }
         }
 
+        /// <summary>
+        /// 单行 key=value 落到设置上。抽成公开静态方法有两个好处：
+        /// 一是 --selftest 能直接喂各种脏值验证夹取规则，二是 Save/Load 之外的
+        /// 导入配置、命令行覆盖将来也能复用同一套解析。
+        /// </summary>
+        public static void ApplySetting(CurtainSettings s, string k, string v)
+        {
+            if (s == null) return;
+            k = (k ?? "").Trim();
+            v = (v ?? "").Trim();
+            HotkeyCombo dummyHotkey;   // 只为 TryParse 的 out 参数占个位
+
+            // 分屏配色 / 分屏透明度：ScreenColor.<设备名>=RRGGBB、ScreenAlpha.<设备名>=0-95
+            if (k.StartsWith("ScreenColor.", StringComparison.Ordinal))
+            {
+                string dev = k.Substring("ScreenColor.".Length).Trim();
+                if (dev.Length > 0) s.PerScreenColors[dev] = ParseColor(v, s.CurtainColor);
+                return;
+            }
+            if (k.StartsWith("ScreenAlpha.", StringComparison.Ordinal))
+            {
+                string dev = k.Substring("ScreenAlpha.".Length).Trim();
+                int a;
+                if (dev.Length > 0 && int.TryParse(v, out a))
+                    s.PerScreenTransparency[dev] = Math.Max(0, Math.Min(95, a));
+                return;
+            }
+
+            switch (k)
+            {
+                case "Color": s.CurtainColor = ParseColor(v, s.CurtainColor); break;
+                case "Transparency":
+                    {
+                        int t;
+                        if (int.TryParse(v, out t)) s.Transparency = Math.Max(0, Math.Min(95, t));
+                        break;
+                    }
+                case "Screen": if (v.Length > 0) s.ScreenKey = v; break;
+                case "ShowClock": s.ShowClock = v == "1"; break;
+                case "ShowSeconds": s.ShowSeconds = v == "1"; break;
+                case "ShowHint": s.ShowHint = v == "1"; break;
+                case "ClickThrough": s.ClickThrough = v == "1"; break;
+                case "ClockPos":
+                    {
+                        int p;
+                        if (int.TryParse(v, out p) && p >= 0 && p <= 8) s.ClockPos = p;
+                        break;
+                    }
+                case "TimeScale":
+                    {
+                        int scale;
+                        if (int.TryParse(v, out scale)) s.TimeScale = Math.Max(50, Math.Min(200, scale));
+                        break;
+                    }
+                case "ReminderTimeScale":
+                    {
+                        int scale;
+                        if (int.TryParse(v, out scale)) s.ReminderTimeScale = Math.Max(50, Math.Min(200, scale));
+                        break;
+                    }
+                case "ReminderShowSeconds": s.ReminderShowSeconds = v == "1"; break;
+                case "ReminderOn": s.ReminderOn = v == "1"; break;
+                case "ReminderChime": s.ReminderChime = v == "1"; break;
+                case "ReminderScreen": if (v.Length > 0) s.ReminderScreenKey = v; break;
+                case "ReminderColor": s.ReminderColor = v.Length > 0 ? ParseColor(v, s.CurtainColor) : Color.Empty; break;
+                case "ReminderSeconds":
+                    {
+                        int sec;
+                        if (int.TryParse(v, out sec) && sec >= 2 && sec <= 60) s.ReminderSeconds = sec;
+                        break;
+                    }
+                case "ReminderOpacity":
+                    {
+                        int op;
+                        if (int.TryParse(v, out op)) s.ReminderOpacity = Math.Max(10, Math.Min(100, op));
+                        break;
+                    }
+                case "ReminderMode":
+                    {
+                        string mode = v.ToLowerInvariant();
+                        int m;
+                        if (mode == "hour" || mode == "half" || mode == "at") s.ReminderMode = mode;
+                        else if (int.TryParse(mode, out m) && m >= 1 && m <= 720) s.ReminderMode = m.ToString();
+                        break;
+                    }
+                case "ReminderAt":
+                    {
+                        TimeSpan at;
+                        if (ReminderSchedule.TryParseTimeOfDay(v, out at)) s.ReminderAt = ((int)at.TotalHours).ToString("00") + ":" + at.Minutes.ToString("00");
+                        break;
+                    }
+                case "AutoHideMinutes":
+                    {
+                        int min;
+                        if (int.TryParse(v, out min)) s.AutoHideMinutes = Math.Max(0, Math.Min(720, min));
+                        break;
+                    }
+                case "YieldFullscreen": s.YieldFullscreen = v == "1"; break;
+                case "HotkeyToggle": if (HotkeyCombo.TryParse(v, out dummyHotkey)) s.HotkeyToggle = dummyHotkey.ToText(); break;
+                case "HotkeyPanel": if (HotkeyCombo.TryParse(v, out dummyHotkey)) s.HotkeyPanel = dummyHotkey.ToText(); break;
+                case "HotkeyQuit": if (HotkeyCombo.TryParse(v, out dummyHotkey)) s.HotkeyQuit = dummyHotkey.ToText(); break;
+                case "AreaMode": s.AreaMode = v == "1"; break;
+                case "AreaLeft": s.AreaLeft = ParseRatio(v, s.AreaLeft); break;
+                case "AreaTop": s.AreaTop = ParseRatio(v, s.AreaTop); break;
+                case "AreaWidth": s.AreaWidth = ParseRatio(v, s.AreaWidth); break;
+                case "AreaHeight": s.AreaHeight = ParseRatio(v, s.AreaHeight); break;
+            }
+        }
+
         public static void Save(CurtainSettings s)
         {
+            if (ReadOnly) return;
             try
             {
                 string dir = System.IO.Path.GetDirectoryName(FilePath);
@@ -673,7 +779,9 @@ namespace ScreenCurtainTool
                     "ReminderSeconds=" + s.ReminderSeconds,
                     "ReminderOpacity=" + s.ReminderOpacity,
                     "ReminderMode=" + s.ReminderMode,
+                    "ReminderAt=" + s.ReminderAt,
                     "AutoHideMinutes=" + s.AutoHideMinutes,
+                    "YieldFullscreen=" + (s.YieldFullscreen ? "1" : "0"),
                     "HotkeyToggle=" + s.HotkeyToggle,
                     "HotkeyPanel=" + s.HotkeyPanel,
                     "HotkeyQuit=" + s.HotkeyQuit,
@@ -689,6 +797,8 @@ namespace ScreenCurtainTool
                 List<string> outLines = new List<string>(lines);
                 foreach (KeyValuePair<string, Color> kv in s.PerScreenColors)
                     outLines.Add("ScreenColor." + kv.Key + "=" + kv.Value.R.ToString("X2") + kv.Value.G.ToString("X2") + kv.Value.B.ToString("X2"));
+                foreach (KeyValuePair<string, int> kv in s.PerScreenTransparency)
+                    outLines.Add("ScreenAlpha." + kv.Key + "=" + kv.Value);
                 System.IO.File.WriteAllLines(tmp, outLines.ToArray(), System.Text.Encoding.UTF8);
                 if (System.IO.File.Exists(FilePath)) System.IO.File.Replace(tmp, FilePath, null);
                 else System.IO.File.Move(tmp, FilePath);

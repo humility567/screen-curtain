@@ -38,7 +38,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.10.0";
+        private const string AppVersion = "1.11.0";
 
         // 整点过了这么久还没弹，就不再补弹（睡眠唤醒、系统卡顿在 1 分钟内仍然照弹）
         private const double ReminderGraceSeconds = 60.0;
@@ -61,6 +61,8 @@ namespace ScreenCurtainTool
         private Button btnArea;
         private Label lblAreaInfo;
         private bool suppressAreaCheck;
+        private bool suppressTransparencyEvent;
+        private bool suppressModeEvent;
         private CheckBox chkClock;
         private CheckBox chkSeconds;
         private CheckBox chkHint;
@@ -83,6 +85,11 @@ namespace ScreenCurtainTool
         private Label lblReminderNext;
         private Label reminderDot;
         private Button btnReminderPreview;
+        private ComboBox cboCountdown;
+        private Button btnCountdown;
+        private Label lblCountdown;
+        private DateTime countdownAt = DateTime.MinValue;   // 番茄钟倒计时的到点时间；MinValue = 没在计时
+        private bool curtainYielded;                        // 因前台全屏程序暂时让开，不是用户关的
         private Timer reminderTimer;
         private ReminderSession reminderSession;
         private string lastReminderKey = "";
@@ -589,6 +596,38 @@ namespace ScreenCurtainTool
             cardReminder.Controls.Add(btnReminderPreview);
             tips.SetToolTip(btnReminderPreview, "立刻演示一次提醒效果，方便调颜色、字号和时长");
 
+            // 番茄钟：不定死“整点”，只想要“25 分钟后提醒我一下”时用它
+            cardReminder.Controls.Add(SectionLabel("倒计时提醒", 16, 552));
+
+            cboCountdown = new ComboBox();
+            cboCountdown.DropDownStyle = ComboBoxStyle.DropDownList;
+            cboCountdown.FlatStyle = FlatStyle.Standard;
+            cboCountdown.Location = new Point(16, 574);
+            cboCountdown.Size = new Size(158, 28);
+            cboCountdown.DropDown += Combo_DropDown;
+            cboCountdown.DropDownClosed += Combo_DropDownClosed;
+            cardReminder.Controls.Add(cboCountdown);
+            tips.SetToolTip(cboCountdown, "倒计时多久：到点弹一次提醒，用来做番茄钟或午休正计时");
+
+            btnCountdown = new Button();
+            btnCountdown.Text = "开始倒计时";
+            btnCountdown.Location = new Point(188, 574);
+            btnCountdown.Size = new Size(158, 28);
+            btnCountdown.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+            btnCountdown.Click += btnCountdown_Click;
+            StyleSecondary(btnCountdown);
+            cardReminder.Controls.Add(btnCountdown);
+            tips.SetToolTip(btnCountdown, "开始/取消倒计时；到点弹一次提醒，不影响上面的整点提醒");
+
+            lblCountdown = new Label();
+            lblCountdown.Text = "未开始";
+            lblCountdown.Location = new Point(16, 608);
+            lblCountdown.Size = new Size(330, 20);
+            lblCountdown.ForeColor = TextGray;
+            lblCountdown.BackColor = Color.Transparent;
+            lblCountdown.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
+            cardReminder.Controls.Add(lblCountdown);
+
 
             // ================= 底部：程序级操作 =================
             chkAutoStart = MakeCheck("开机自动启动（关闭窗口后在托盘运行）", 12, 760, 340);
@@ -669,8 +708,7 @@ namespace ScreenCurtainTool
             suppressAreaCheck = false;
             UpdateAreaInfo();
 
-            tbTransparency.Value = Math.Max(tbTransparency.Minimum, Math.Min(tbTransparency.Maximum, settings.Transparency));
-            lblTransparencyValue.Text = settings.Transparency + "%";
+            UpdateTransparencyUi();
 
             chkClock.Checked = settings.ShowClock;
             chkSeconds.Checked = settings.ShowSeconds;
@@ -724,6 +762,12 @@ namespace ScreenCurtainTool
             int hideSel = Array.IndexOf(hideOptions, settings.AutoHideMinutes);
             if (hideSel < 0) hideSel = 0;
             cboAutoHide.SelectedIndex = hideSel;
+
+            cboCountdown.Items.Clear();
+            int[] countOptions = CountdownOptions;
+            for (int i = 0; i < countOptions.Length; i++) cboCountdown.Items.Add(countOptions[i] + " 分钟");
+            cboCountdown.SelectedIndex = 3;   // 默认 25 分钟，番茄钟
+            UpdateCountdownUi();
 
             tbReminderOpacity.Value = Math.Max(tbReminderOpacity.Minimum, Math.Min(tbReminderOpacity.Maximum, settings.ReminderOpacity));
             lblReminderOpacityValue.Text = settings.ReminderOpacity + "%";
@@ -787,6 +831,19 @@ namespace ScreenCurtainTool
             return -1;
         }
 
+        /// <summary>滑块/读数按当前选中的屏对齐：选「全部」显示全局值，选某块屏显示它自己的</summary>
+        private void UpdateTransparencyUi()
+        {
+            int t = settings.TransparencyForScreen(settings.ScreenKey);
+            suppressTransparencyEvent = true;
+            try
+            {
+                tbTransparency.Value = Math.Max(tbTransparency.Minimum, Math.Min(tbTransparency.Maximum, t));
+                lblTransparencyValue.Text = tbTransparency.Value + "%";
+            }
+            finally { suppressTransparencyEvent = false; }
+        }
+
         private void UpdateSwatchSelection()
         {
             bool customSelected = true;
@@ -831,9 +888,7 @@ namespace ScreenCurtainTool
 
         private static string LeftText(TimeSpan span)
         {
-            if (span.TotalMinutes < 1) return "不到 1 分钟后";
-            if (span.TotalHours < 1) return ((int)Math.Round(span.TotalMinutes)) + " 分钟后";
-            return ((int)span.TotalHours + " 小时 " + span.Minutes + " 分钟后");
+            return ReminderSchedule.LeftText(span);
         }
 
         private void UpdateReminderStatus()
@@ -858,6 +913,8 @@ namespace ScreenCurtainTool
         private void reminderTimer_Tick(object sender, EventArgs e)
         {
             DateTime now = DateTime.Now;
+
+            TickCountdown(now);
 
             if (settings.ReminderOn)
             {
@@ -906,6 +963,130 @@ namespace ScreenCurtainTool
 
             // 只在本面板看得见时刷新那行小字，省得白跑
             if (Visible && lblReminderNext != null) UpdateReminderStatus();
+
+            // 全屏程序让位：放视频、打游戏、讲 PPT 时不该被自己的幕布挡着
+            if (settings.YieldFullscreen) CheckFullscreenYield();
+        }
+
+        // ---------- 番茄钟倒计时 ----------
+
+        private void btnCountdown_Click(object sender, EventArgs e)
+        {
+            if (countdownAt != DateTime.MinValue)
+            {
+                countdownAt = DateTime.MinValue;
+                UpdateCountdownUi();
+                return;
+            }
+            int minutes = 25;
+            string text = cboCountdown.SelectedItem as string;
+            if (text != null)
+            {
+                int.TryParse(text.Replace(" 分钟", "").Trim(), out minutes);
+            }
+            if (minutes < 1) minutes = 25;
+            countdownAt = DateTime.Now.AddMinutes(minutes);
+            UpdateCountdownUi();
+        }
+
+        private void TickCountdown(DateTime now)
+        {
+            if (countdownAt == DateTime.MinValue) return;
+            if (now >= countdownAt)
+            {
+                countdownAt = DateTime.MinValue;
+                UpdateCountdownUi();
+                ShowReminder("时间到", settings.ReminderSeconds, settings.ReminderChime);
+                return;
+            }
+            if (Visible) UpdateCountdownUi();
+        }
+
+        private void UpdateCountdownUi()
+        {
+            if (btnCountdown == null || lblCountdown == null) return;
+            if (countdownAt == DateTime.MinValue)
+            {
+                btnCountdown.Text = "开始倒计时";
+                lblCountdown.Text = "未开始";
+                lblCountdown.ForeColor = TextGray;
+                return;
+            }
+            TimeSpan left = countdownAt - DateTime.Now;
+            if (left < TimeSpan.Zero) left = TimeSpan.Zero;
+            int total = (int)Math.Ceiling(left.TotalSeconds);
+            btnCountdown.Text = "取消倒计时";
+            lblCountdown.Text = "还剩 " + (total / 60).ToString("00") + ":" + (total % 60).ToString("00")
+                + " · 到点 " + countdownAt.ToString("HH:mm:ss");
+            lblCountdown.ForeColor = Color.FromArgb(14, 124, 102);
+        }
+
+        // ---------- 全屏程序让位 ----------
+
+        /// <summary>
+        /// 前台窗口正好铺满某块显示器、且不是本程序自己的窗口 → 判定为全屏程序。
+        /// 只对「可见的幕布」起作用，用户手动撤幕时不去碰它。
+        /// </summary>
+        private void CheckFullscreenYield()
+        {
+            if (curtains.Count == 0)
+            {
+                curtainYielded = false;
+                return;
+            }
+            bool fullscreen = ForegroundIsFullscreen();
+            if (fullscreen == curtainYielded) return;
+
+            curtainYielded = fullscreen;
+            for (int i = 0; i < curtains.Count; i++)
+            {
+                try
+                {
+                    if (fullscreen) curtains[i].Hide();
+                    else
+                    {
+                        curtains[i].Show();
+                        curtains[i].RaiseTopMost();
+                    }
+                }
+                catch (Exception ex) { Program.LogOnce("幕布:全屏让位切换失败", ex); }
+            }
+        }
+
+        private bool ForegroundIsFullscreen()
+        {
+            try
+            {
+                IntPtr fg = Native.GetForegroundWindow();
+                if (fg == IntPtr.Zero || fg == Native.GetDesktopWindow()) return false;
+
+                uint pid;
+                Native.GetWindowThreadProcessId(fg, out pid);
+                if (pid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id) return false;
+
+                Native.RECT r;
+                if (!Native.GetWindowRect(fg, out r)) return false;
+
+                int w = r.Right - r.Left;
+                int h = r.Bottom - r.Top;
+                if (w < 200 || h < 200) return false;
+
+                Screen[] screens = Screen.AllScreens;
+                for (int i = 0; i < screens.Length; i++)
+                {
+                    Rectangle b = screens[i].Bounds;
+                    // 允许 2 像素误差：有些播放器会把窗口撑到 -1 或 +1
+                    if (Math.Abs(r.Left - b.Left) <= 2 && Math.Abs(r.Top - b.Top) <= 2
+                        && Math.Abs(w - b.Width) <= 4 && Math.Abs(h - b.Height) <= 4)
+                        return true;
+                }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Program.LogOnce("幕布:前台全屏检测失败", ex);
+                return false;
+            }
         }
 
         private string ReminderTimeText(DateTime at)
@@ -1159,12 +1340,34 @@ namespace ScreenCurtainTool
             QueueSave();
         }
 
+        /// <summary>
+        /// 透明度跟着「显示屏幕」的选择走，和配色同一套规则：
+        /// 选「全部显示器」= 所有屏统一浓度（顺手清掉分屏覆盖），选某块屏 = 只改这块。
+        /// </summary>
+        private void SetTransparency(int value)
+        {
+            string key = settings.ScreenKey;
+            if (string.IsNullOrEmpty(key) || key == "ALL")
+            {
+                settings.Transparency = value;
+                settings.PerScreenTransparency.Clear();
+            }
+            else
+            {
+                settings.PerScreenTransparency[key] = value;
+            }
+            lblTransparencyValue.Text = value + "%";
+            SyncAll();
+        }
+
         private void tbTransparency_ValueChanged(object sender, EventArgs e)
         {
-            settings.Transparency = tbTransparency.Value;
-            lblTransparencyValue.Text = tbTransparency.Value + "%";
-            if (!ready) return;
-            SyncAll();
+            if (!ready || suppressTransparencyEvent)
+            {
+                lblTransparencyValue.Text = tbTransparency.Value + "%";
+                return;
+            }
+            SetTransparency(tbTransparency.Value);
         }
 
         /// <summary>整点提醒的浓度，只影响提醒幕布，跟左边屏幕幕布的透明度互不干扰</summary>
@@ -1308,11 +1511,38 @@ namespace ScreenCurtainTool
         // 提醒频率下拉的取值与文案在 ReminderModeUi（Core）里，面板和自检共用一份
         private static readonly int[] AutoHideOptions = new int[] { 0, 5, 15, 30, 60, 120, 240 };
 
+        // 番茄钟的常见档位：25 分钟是标准一个番茄，5 分钟多是“小睡一下”
+        private static readonly int[] CountdownOptions = new int[] { 5, 10, 15, 25, 30, 45, 60 };
+
         private void cboReminderMode_SelectedIndexChanged(object sender, EventArgs e)
         {
-            if (!ready) return;
+            if (!ready || suppressModeEvent) return;
             int i = cboReminderMode.SelectedIndex;
+            string before = settings.ReminderMode;
             if (!ReminderModeUi.Apply(settings, i)) return;   // 自定义分钟数那一条：保持原值不动
+
+            // 选了「每天指定时刻」就当场问几点；取消则退回原来那条，不留下一个没说时间的模式
+            if (settings.ReminderMode == "at")
+            {
+                using (TimeDialog dlg = new TimeDialog(settings.ReminderAt))
+                {
+                    if (dlg.ShowDialog(this) != DialogResult.OK)
+                    {
+                        settings.ReminderMode = before;
+                        string extraLabel;
+                        int back = ReminderModeUi.Select(settings, out extraLabel);
+                        if (back >= 0)
+                        {
+                            suppressModeEvent = true;
+                            try { cboReminderMode.SelectedIndex = back; }
+                            finally { suppressModeEvent = false; }
+                        }
+                        return;
+                    }
+                    settings.ReminderAt = dlg.ValueText;
+                }
+            }
+
             nextReminderAt = DateTime.MinValue;   // 频率变了，重新排下一次
             lastReminderKey = "";
             SettingsStore.Save(settings);
@@ -1362,6 +1592,8 @@ namespace ScreenCurtainTool
             settings.ScreenKey = choice.Key;
             // 色板高亮跟着切到这块屏自己的颜色，避免「看着选中黑其实这块屏是绿的」
             UpdateSwatchSelection();
+            // 透明度同理：切到哪块屏，滑块就显示那块屏自己的浓度
+            UpdateTransparencyUi();
             preview.Invalidate();
             if (curtains.Count > 0) ShowCurtain();
         }
@@ -1649,6 +1881,43 @@ namespace ScreenCurtainTool
 
         // ---------- 托盘 ----------
 
+        /// <summary>托盘里的透明度快捷档：一次对所有屏生效（会清掉分屏单独设的浓度，免得改了没反应）</summary>
+        private void ApplyQuickTransparency(int value)
+        {
+            settings.PerScreenTransparency.Clear();
+            settings.Transparency = value;
+            UpdateTransparencyUi();
+            SyncAll();
+            StoreNow();
+        }
+
+        private void SetYieldFullscreen(bool on)
+        {
+            settings.YieldFullscreen = on;
+            if (!on && curtainYielded)
+            {
+                // 关掉这项时立刻把让开的幕布盖回来，不留在“看不见但还开着”的状态
+                curtainYielded = false;
+                for (int i = 0; i < curtains.Count; i++)
+                {
+                    try
+                    {
+                        curtains[i].Show();
+                        curtains[i].RaiseTopMost();
+                    }
+                    catch (Exception ex) { Program.LogOnce("幕布:恢复让位失败", ex); }
+                }
+            }
+            StoreNow();
+        }
+
+        private void StoreNow()
+        {
+            if (saveTimer != null) saveTimer.Stop();
+            SettingsStore.Save(settings);
+            WarnSaveErrorOnce();
+        }
+
         private void SetupTray()
         {
             tray = new NotifyIcon();
@@ -1677,6 +1946,24 @@ namespace ScreenCurtainTool
             miReminder.Click += delegate { chkReminder.Checked = !chkReminder.Checked; };
             menu.Items.Add(miReminder);
 
+            // 午休想一键调淡一点，不用翻面板找滑块
+            ToolStripMenuItem miOpacity = new ToolStripMenuItem("幕布透明度");
+            int[] quickOpacity = new int[] { 30, 60, 90 };
+            ToolStripMenuItem[] opacityItems = new ToolStripMenuItem[quickOpacity.Length];
+            for (int i = 0; i < quickOpacity.Length; i++)
+            {
+                int value = quickOpacity[i];
+                ToolStripMenuItem item = new ToolStripMenuItem(value + "%");
+                item.Click += delegate { ApplyQuickTransparency(value); };
+                miOpacity.DropDownItems.Add(item);
+                opacityItems[i] = item;
+            }
+            menu.Items.Add(miOpacity);
+
+            ToolStripMenuItem miYield = new ToolStripMenuItem("全屏程序时自动让位");
+            miYield.Click += delegate { SetYieldFullscreen(!settings.YieldFullscreen); };
+            menu.Items.Add(miYield);
+
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出", null, delegate { ExitApp(); });
 
@@ -1686,6 +1973,13 @@ namespace ScreenCurtainTool
                 miCurtain.Text = (curtains.Count > 0 ? "撤掉幕布" : "显示幕布")
                     + (hotkeyToggle.IsEmpty ? "" : "   " + hotkeyToggle.ToText());
                 miReminder.Text = chkReminder.Checked ? "暂停整点提醒" : "恢复整点提醒";
+                miOpacity.Text = "幕布透明度（当前 " + settings.Transparency + "%）";
+                for (int i = 0; i < opacityItems.Length; i++)
+                {
+                    opacityItems[i].Checked = settings.PerScreenTransparency.Count == 0
+                        && settings.Transparency == quickOpacity[i];
+                }
+                miYield.Checked = settings.YieldFullscreen;
             };
             tray.ContextMenuStrip = menu;
         }

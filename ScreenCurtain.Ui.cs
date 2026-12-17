@@ -213,7 +213,7 @@ namespace ScreenCurtainTool
             ActiveControl = btnOk;
         }
 
-        private static void StyleDialogButton(Button b)
+        internal static void StyleDialogButton(Button b)
         {
             b.FlatStyle = FlatStyle.Flat;
             b.UseVisualStyleBackColor = false;
@@ -329,6 +329,102 @@ namespace ScreenCurtainTool
             QuitCombo = values[2];
             DialogResult = DialogResult.OK;
             Close();
+        }
+    }
+
+    /// <summary>
+    /// 挑「每天几点提醒」的小时/分钟。做成对话框而不是让用户去改 ini，
+    /// 是因为指定时刻这条一旦选了就必须能当场把时间说清楚，否则等于没做。
+    /// </summary>
+    internal class TimeDialog : Form
+    {
+        private readonly NumericUpDown nudHour;
+        private readonly NumericUpDown nudMinute;
+
+        public string ValueText
+        {
+            get
+            {
+                return ((int)nudHour.Value).ToString("00") + ":" + ((int)nudMinute.Value).ToString("00");
+            }
+        }
+
+        public TimeDialog(string current)
+        {
+            Text = "每天几点提醒";
+            Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = Color.White;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            ClientSize = new Size(300, 168);
+
+            TimeSpan at;
+            if (!ReminderSchedule.TryParseTimeOfDay(current, out at)) at = new TimeSpan(9, 0, 0);
+
+            Label title = new Label();
+            title.Text = "每天到这个时刻提醒一次";
+            title.Location = new Point(20, 18);
+            title.Size = new Size(260, 24);
+            title.ForeColor = Color.FromArgb(45, 45, 45);
+            Controls.Add(title);
+
+            nudHour = new NumericUpDown();
+            nudHour.Location = new Point(22, 50);
+            nudHour.Size = new Size(80, 28);
+            nudHour.Minimum = 0;
+            nudHour.Maximum = 23;
+            nudHour.Value = (int)at.TotalHours;
+            nudHour.TextAlign = HorizontalAlignment.Center;
+            Controls.Add(nudHour);
+
+            Label colon = new Label();
+            colon.Text = "：";
+            colon.Location = new Point(106, 50);
+            colon.Size = new Size(20, 28);
+            colon.TextAlign = ContentAlignment.MiddleCenter;
+            colon.ForeColor = Color.FromArgb(45, 45, 45);
+            Controls.Add(colon);
+
+            nudMinute = new NumericUpDown();
+            nudMinute.Location = new Point(126, 50);
+            nudMinute.Size = new Size(80, 28);
+            nudMinute.Minimum = 0;
+            nudMinute.Maximum = 59;
+            nudMinute.Value = at.Minutes;
+            nudMinute.TextAlign = HorizontalAlignment.Center;
+            Controls.Add(nudMinute);
+
+            Label hint = new Label();
+            hint.Text = "时（0-23）　分（0-59）";
+            hint.Location = new Point(22, 82);
+            hint.Size = new Size(240, 22);
+            hint.ForeColor = Color.FromArgb(120, 120, 120);
+            Controls.Add(hint);
+
+            Button btnOk = new Button();
+            btnOk.Text = "确定";
+            btnOk.Location = new Point(102, 118);
+            btnOk.Size = new Size(88, 30);
+            btnOk.Click += delegate { DialogResult = DialogResult.OK; Close(); };
+            HotkeyDialog.StyleDialogButton(btnOk);
+            Controls.Add(btnOk);
+
+            Button btnCancel = new Button();
+            btnCancel.Text = "取消";
+            btnCancel.Location = new Point(194, 118);
+            btnCancel.Size = new Size(88, 30);
+            btnCancel.DialogResult = DialogResult.Cancel;
+            HotkeyDialog.StyleDialogButton(btnCancel);
+            Controls.Add(btnCancel);
+
+            AcceptButton = btnOk;
+            CancelButton = btnCancel;
+            ActiveControl = nudHour;
         }
     }
 

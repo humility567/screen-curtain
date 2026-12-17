@@ -72,6 +72,8 @@ namespace ScreenCurtainTool
             if (snapshotMode)
             {
                 // 文档用：不开交互界面，直接把设置面板渲染成一张干净 PNG 后退出
+                // 只读：渲图绝不能顺手改写用户真正的配置
+                SettingsStore.ReadOnly = true;
                 if (string.IsNullOrEmpty(snapshotPath))
                     snapshotPath = Path.Combine(Application.StartupPath, "效果预览-设置面板.png");
                 try
@@ -103,6 +105,7 @@ namespace ScreenCurtainTool
             if (dialogSnapshotMode)
             {
                 // 文档/自查用：把「设置快捷键」对话框也渲成 PNG，不用真的弹给用户看
+                SettingsStore.ReadOnly = true;
                 try
                 {
                     CurtainSettings ds = new CurtainSettings();
@@ -256,8 +259,8 @@ namespace ScreenCurtainTool
             CurtainSettings fiveUi = new CurtainSettings();
             fiveUi.ReminderMode = "5";
             int idxFive = ReminderModeUi.Select(fiveUi, out extraLabel);
-            check(idxFive == 2 && extraLabel == null && ReminderModeUi.Apply(fiveUi, idxFive) && fiveUi.ReminderMode == "5",
-                "频率下拉：每 5 分钟对应第 3 条，选中后原样写回");
+            check(idxFive == 3 && extraLabel == null && ReminderModeUi.Apply(fiveUi, idxFive) && fiveUi.ReminderMode == "5",
+                "频率下拉：每 5 分钟对应第 4 条，选中后原样写回");
             check(!ReminderModeUi.Apply(oneMode, ReminderModeUi.Keys.Length) && oneMode.ReminderMode == "1",
                 "频率下拉：自定义那一条不改动设置（不然一开面板就被改成整点）");
 
@@ -306,6 +309,56 @@ namespace ScreenCurtainTool
                 "分屏配色：没配过的屏回落到全局颜色");
             check(ClockRenderer.IsDark(Color.Black) && !ClockRenderer.IsDark(Color.White),
                 "分屏配色：深浅判断正确（白底用黑字、黑底用白字）");
+
+            // 5) 每天固定时刻
+            CurtainSettings atMode = new CurtainSettings();
+            atMode.ReminderMode = "at";
+            atMode.ReminderAt = "14:30";
+            check(ReminderSchedule.NextDue(atMode, new DateTime(2026, 12, 17, 9, 0, 0)) == new DateTime(2026, 12, 17, 14, 30, 0),
+                "指定时刻：09:00 时下一个是当天 14:30");
+            check(ReminderSchedule.NextDue(atMode, new DateTime(2026, 12, 17, 16, 0, 0)) == new DateTime(2026, 12, 18, 14, 30, 0),
+                "指定时刻：16:00 时下一个是明天 14:30");
+            check(ReminderSchedule.NextDue(atMode, new DateTime(2026, 12, 17, 14, 30, 3)) == new DateTime(2026, 12, 17, 14, 30, 0),
+                "指定时刻：14:30:03 仍算刚过去的 14:30（容差内不漏响）");
+            check(ReminderSchedule.NextAfter(atMode, new DateTime(2026, 12, 17, 14, 30, 0)) == new DateTime(2026, 12, 18, 14, 30, 0),
+                "指定时刻：下一格是明天同一时刻");
+            check(ReminderSchedule.ModeText(atMode) == "每天 14:30", "指定时刻：面板文案为「每天 14:30」");
+            TimeSpan tp;
+            check(ReminderSchedule.TryParseTimeOfDay("8:5", out tp) && tp == new TimeSpan(8, 5, 0),
+                "指定时刻：8:5 这种随手写法能解析");
+            check(!ReminderSchedule.TryParseTimeOfDay("25:00", out tp) && !ReminderSchedule.TryParseTimeOfDay("9点", out tp),
+                "指定时刻：25:00 / 9点 这类脏值被拒");
+
+            // 6) 每屏独立透明度
+            string devB = @"\\.\DISPLAY2";
+            CurtainSettings tr = new CurtainSettings();
+            tr.Transparency = 25;
+            tr.PerScreenTransparency[devB] = 10;
+            check(tr.TransparencyForScreen(devB) == 10, "分屏透明度：配过的屏取到自己的浓度（10%）");
+            check(tr.TransparencyForScreen(@"\\.\DISPLAY9") == 25, "分屏透明度：没配过的屏回落到全局（25%）");
+            SettingsStore.ApplySetting(tr, "ScreenAlpha." + devB, "999");
+            check(tr.PerScreenTransparency[devB] == 95, "分屏透明度：超出 0-95 的值被夹住（999 → 95）");
+
+            // 7) 配置解析（以前只有人工试，没有断言）
+            CurtainSettings ps = new CurtainSettings();
+            SettingsStore.ApplySetting(ps, "Transparency", "120");
+            check(ps.Transparency == 95, "配置解析：Transparency 120 被夹到 95");
+            SettingsStore.ApplySetting(ps, "AreaLeft", "25%");
+            check(Math.Abs(ps.AreaLeft - 0.25) < 0.0001, "配置解析：AreaLeft 支持 25% 写法");
+            SettingsStore.ApplySetting(ps, "ReminderMode", "7");
+            check(ps.ReminderMode == "7" && ps.ReminderIntervalMinutes == 7, "配置解析：ReminderMode=7 是每 7 分钟");
+            ps.ReminderAt = "14:30";
+            SettingsStore.ApplySetting(ps, "ReminderAt", "写坏了");
+            check(ps.ReminderAt == "14:30", "配置解析：ReminderAt 写坏时保留原值，不被清成空");
+            SettingsStore.ApplySetting(ps, "YieldFullscreen", "1");
+            check(ps.YieldFullscreen, "配置解析：YieldFullscreen=1 生效");
+            SettingsStore.ApplySetting(ps, "HotkeyToggle", "Ctrl+Shift+F9");
+            check(ps.HotkeyToggle == "Ctrl+Shift+F9", "配置解析：快捷键文本归一后写回");
+
+            // 8) 剩余时间文案
+            check(ReminderSchedule.LeftText(TimeSpan.FromSeconds(30)) == "不到 1 分钟后", "剩余时间：30 秒 → 不到 1 分钟后");
+            check(ReminderSchedule.LeftText(TimeSpan.FromMinutes(59)) == "59 分钟后", "剩余时间：59 分钟");
+            check(ReminderSchedule.LeftText(TimeSpan.FromMinutes(135)) == "2 小时 15 分钟后", "剩余时间：135 分钟 → 2 小时 15 分钟后");
 
             sb.AppendLine("------------------------------------------------------------");
             sb.AppendLine(fail == 0 ? "全部通过。" : ("失败 " + fail + " 项。"));
