@@ -149,10 +149,20 @@ namespace ScreenCurtainTool
         {
             base.OnMouseUp(e);
             // 只有鼠标穿透关闭时幕布才收得到鼠标事件：右键 = 应急撤掉幕布
-            if (!settings.ClickThrough && e.Button == MouseButtons.Right && RescueRequested != null)
-            {
-                RescueRequested(this, EventArgs.Empty);
-            }
+            if (!settings.ClickThrough && e.Button == MouseButtons.Right)
+                RequestRescue();
+        }
+
+        protected override void OnDoubleClick(EventArgs e)
+        {
+            base.OnDoubleClick(e);
+            // 左键双击幕布也撤：不想找快捷键、也不想开右键菜单的场合最顺手
+            if (!settings.ClickThrough) RequestRescue();
+        }
+
+        private void RequestRescue()
+        {
+            if (RescueRequested != null) RescueRequested(this, EventArgs.Empty);
         }
 
         protected override CreateParams CreateParams

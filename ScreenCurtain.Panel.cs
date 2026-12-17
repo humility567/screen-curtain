@@ -38,7 +38,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.11.0";
+        private const string AppVersion = "1.12.0";
 
         // 整点过了这么久还没弹，就不再补弹（睡眠唤醒、系统卡顿在 1 分钟内仍然照弹）
         private const double ReminderGraceSeconds = 60.0;
@@ -90,6 +90,17 @@ namespace ScreenCurtainTool
         private Label lblCountdown;
         private DateTime countdownAt = DateTime.MinValue;   // 番茄钟倒计时的到点时间；MinValue = 没在计时
         private bool curtainYielded;                        // 因前台全屏程序暂时让开，不是用户关的
+        private CheckBox chkHour12;                         // 12 小时制
+        private CheckBox chkDate;                           // 幕布时钟带日期
+        private TrackBar tbVolume;                          // 提示音音量
+        private Label lblVolumeValue;
+        private ComboBox cboChimeStyle;                     // 提示音音色
+        private CheckBox chkSchedule;                       // 按时段自动铺幕布
+        private ComboBox cboScheduleFrom;
+        private ComboBox cboScheduleTo;
+        private CheckBox chkWeekdays;                       // 仅工作日
+        private bool suppressScheduleEvent;
+        private bool scheduledOn;                           // 时段自动当前是否盖着
         private Timer reminderTimer;
         private ReminderSession reminderSession;
         private string lastReminderKey = "";
@@ -130,7 +141,7 @@ namespace ScreenCurtainTool
             Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96F, 96F);
-            ClientSize = new Size(760, 892);
+            ClientSize = new Size(760, 996);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -209,7 +220,7 @@ namespace ScreenCurtainTool
             cardCurtain.Subtitle = "遮屏不挡鼠标 · 颜色 / 透明度 / 时钟";
             cardCurtain.Accent = Accent;
             cardCurtain.Location = new Point(12, 12);
-            cardCurtain.Size = new Size(362, 740);
+            cardCurtain.Size = new Size(362, 830);
             Controls.Add(cardCurtain);
 
             chkCurtainOn = MakeCheck("显示幕布", 16, 42, 330);
@@ -320,15 +331,22 @@ namespace ScreenCurtainTool
 
             cardCurtain.Controls.Add(SectionLabel("幕布时钟", 16, 444));
 
-            chkClock = MakeCheck("显示时间", 16, 464, 100);
-            chkSeconds = MakeCheck("显示秒", 124, 464, 90);
-            chkHint = MakeCheck("显示快捷键提示", 16, 492, 200);
-            chkClickThrough = MakeCheck("鼠标穿透（不挡操作）", 16, 518, 222);
+            chkClock = MakeCheck("时间", 16, 464, 74);
+            chkSeconds = MakeCheck("秒", 100, 464, 58);
+            chkHour12 = MakeCheck("12 小时制", 168, 464, 106);
+            chkDate = MakeCheck("日期", 282, 464, 64);
+            chkHint = MakeCheck("快捷键提示", 16, 492, 140);
+            chkClickThrough = MakeCheck("鼠标穿透（不挡操作）", 168, 492, 178);
 
             cardCurtain.Controls.Add(chkClock);
             cardCurtain.Controls.Add(chkSeconds);
+            cardCurtain.Controls.Add(chkHour12);
+            cardCurtain.Controls.Add(chkDate);
             cardCurtain.Controls.Add(chkHint);
             cardCurtain.Controls.Add(chkClickThrough);
+
+            tips.SetToolTip(chkHour12, "勾上显示「下午 3:24」这种 12 小时制，不勾是 24 小时制");
+            tips.SetToolTip(chkDate, "在时间下面再显示一行日期（12月17日 周四）");
 
             Label lblClockSize = FieldLabel("时间大小", 16, 546);
             cardCurtain.Controls.Add(lblClockSize);
@@ -368,17 +386,51 @@ namespace ScreenCurtainTool
             tips.SetToolTip(tbClockSize, "幕布时钟的字号：50% 到 200%，与整点提醒分别设置");
             tips.SetToolTip(lblClockSize, "幕布时钟的字号：50% 到 200%，与整点提醒分别设置");
 
-            // ---- 区域幕布：只盖屏幕的一块，不动的地方照常看得见 ----
-            cardCurtain.Controls.Add(FieldLabel("幕布区域", 16, 650));
+            // ---- 按时段自动：到点自己盖上，过了结束时刻自己撤掉 ----
+            chkSchedule = MakeCheck("按时段自动铺幕布", 16, 640, 220);
+            chkWeekdays = MakeCheck("仅工作日", 244, 640, 106);
+            cardCurtain.Controls.Add(chkSchedule);
+            cardCurtain.Controls.Add(chkWeekdays);
+            tips.SetToolTip(chkSchedule, "勾上后，每天到这个时间段自动盖上幕布、结束时刻自动撤掉；跨午夜（如 22:00-06:00）也支持");
+            tips.SetToolTip(chkWeekdays, "只在周一到周五生效，周末不自动铺");
 
-            chkArea = MakeCheck("只盖框选范围（不全屏）", 16, 672, 300);
+            cboScheduleFrom = MakeScheduleCombo(16, 668);
+            cboScheduleTo = MakeScheduleCombo(164, 668);
+            cboScheduleFrom.SelectedIndexChanged += scheduleTime_Changed;
+            cboScheduleTo.SelectedIndexChanged += scheduleTime_Changed;
+            cardCurtain.Controls.Add(cboScheduleFrom);
+            cardCurtain.Controls.Add(cboScheduleTo);
+            tips.SetToolTip(cboScheduleFrom, "从这个时刻开始自动盖上幕布");
+            tips.SetToolTip(cboScheduleTo, "到这个时刻自动撤掉幕布");
+
+            Label lblScheduleDash = new Label();
+            lblScheduleDash.Text = "—";
+            lblScheduleDash.Location = new Point(142, 673);
+            lblScheduleDash.AutoSize = true;
+            lblScheduleDash.ForeColor = TextGray;
+            lblScheduleDash.BackColor = Color.Transparent;
+            cardCurtain.Controls.Add(lblScheduleDash);
+
+            Label lblScheduleHint = new Label();
+            lblScheduleHint.Text = "自动盖 / 撤";
+            lblScheduleHint.Location = new Point(292, 673);
+            lblScheduleHint.AutoSize = true;
+            lblScheduleHint.ForeColor = TextGray;
+            lblScheduleHint.BackColor = Color.Transparent;
+            lblScheduleHint.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
+            cardCurtain.Controls.Add(lblScheduleHint);
+
+            // ---- 区域幕布：只盖屏幕的一块，不动的地方照常看得见 ----
+            cardCurtain.Controls.Add(FieldLabel("幕布区域", 16, 712));
+
+            chkArea = MakeCheck("只盖框选范围（不全屏）", 16, 734, 300);
             chkArea.CheckedChanged += chkArea_CheckedChanged;
             cardCurtain.Controls.Add(chkArea);
             tips.SetToolTip(chkArea, "勾上后幕布只盖住框选的那块区域，其余部分照常可见；第一次勾会自动弹出框选");
 
             btnArea = new Button();
             btnArea.Text = "框选范围…";
-            btnArea.Location = new Point(16, 698);
+            btnArea.Location = new Point(16, 760);
             btnArea.Size = new Size(140, 30);
             btnArea.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             btnArea.Click += btnArea_Click;
@@ -388,7 +440,7 @@ namespace ScreenCurtainTool
 
             lblAreaInfo = new Label();
             lblAreaInfo.Text = "当前：整屏";
-            lblAreaInfo.Location = new Point(164, 704);
+            lblAreaInfo.Location = new Point(164, 766);
             lblAreaInfo.Size = new Size(190, 20);
             lblAreaInfo.ForeColor = TextGray;
             lblAreaInfo.BackColor = Color.Transparent;
@@ -414,7 +466,7 @@ namespace ScreenCurtainTool
             cardReminder.Subtitle = "独立屏幕/颜色/字号 · 匀速淡出";
             cardReminder.Accent = Color.FromArgb(14, 124, 102);
             cardReminder.Location = new Point(386, 12);
-            cardReminder.Size = new Size(362, 740);
+            cardReminder.Size = new Size(362, 830);
             Controls.Add(cardReminder);
 
             chkReminder = MakeCheck("开启整点提醒", 16, 44, 330);
@@ -582,9 +634,19 @@ namespace ScreenCurtainTool
 
             cardReminder.Controls.Add(FieldLabel("提示音", 16, 476));
 
-            chkChime = MakeCheck("钢琴三音（5.6 秒）", 76, 470, 254);
+            chkChime = MakeCheck("提醒时放提示音", 76, 470, 176);
             cardReminder.Controls.Add(chkChime);
-            tips.SetToolTip(chkChime, "提醒出现时放一段钢琴三音，默认关闭以免打扰");
+            tips.SetToolTip(chkChime, "提醒出现时放一下提示音；音色和音量在下面的「提醒声音」里调，默认关闭以免打扰");
+
+            Button btnChimeTest = new Button();
+            btnChimeTest.Text = "试听";
+            btnChimeTest.Location = new Point(258, 468);
+            btnChimeTest.Size = new Size(88, 28);
+            btnChimeTest.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
+            btnChimeTest.Click += btnChimeTest_Click;
+            StyleSecondary(btnChimeTest);
+            cardReminder.Controls.Add(btnChimeTest);
+            tips.SetToolTip(btnChimeTest, "按当前音色和音量放一遍，不用等到整点");
 
             btnReminderPreview = new Button();
             btnReminderPreview.Text = "预览提醒效果";
@@ -628,16 +690,56 @@ namespace ScreenCurtainTool
             lblCountdown.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
             cardReminder.Controls.Add(lblCountdown);
 
+            // ---- 提醒声音：音量和音色（音色是合成好的几段，不依赖外部音频文件） ----
+            cardReminder.Controls.Add(SectionLabel("提醒声音", 16, 646));
+
+            cardReminder.Controls.Add(FieldLabel("音量", 16, 668));
+            tbVolume = new TrackBar();
+            tbVolume.Minimum = 0;
+            tbVolume.Maximum = 100;
+            tbVolume.TickFrequency = 25;
+            tbVolume.SmallChange = 5;
+            tbVolume.LargeChange = 10;
+            tbVolume.Location = new Point(76, 664);
+            tbVolume.Size = new Size(176, 34);
+            tbVolume.ValueChanged += tbVolume_ValueChanged;
+            tbVolume.MouseUp += tbVolume_MouseUp;
+            cardReminder.Controls.Add(tbVolume);
+            tips.SetToolTip(tbVolume, "0% 等于静音；松手才存盘，拖动过程中不会一直写配置");
+
+            lblVolumeValue = new Label();
+            lblVolumeValue.Text = "70%";
+            lblVolumeValue.Location = new Point(258, 668);
+            lblVolumeValue.Size = new Size(88, 20);
+            lblVolumeValue.ForeColor = TextGray;
+            lblVolumeValue.BackColor = Color.Transparent;
+            cardReminder.Controls.Add(lblVolumeValue);
+
+            cardReminder.Controls.Add(FieldLabel("音色", 16, 702));
+            cboChimeStyle = new ComboBox();
+            cboChimeStyle.DropDownStyle = ComboBoxStyle.DropDownList;
+            cboChimeStyle.FlatStyle = FlatStyle.Standard;
+            cboChimeStyle.Location = new Point(76, 698);
+            cboChimeStyle.Size = new Size(270, 28);
+            cboChimeStyle.DropDown += Combo_DropDown;
+            cboChimeStyle.DropDownClosed += Combo_DropDownClosed;
+            cboChimeStyle.SelectedIndexChanged += cboChimeStyle_SelectedIndexChanged;
+            cboChimeStyle.Items.Add("钢琴三音");
+            cboChimeStyle.Items.Add("单音叮");
+            cboChimeStyle.Items.Add("双音叮咚");
+            cardReminder.Controls.Add(cboChimeStyle);
+            tips.SetToolTip(cboChimeStyle, "换了音色可以点上面的「试听」听一下");
+
 
             // ================= 底部：程序级操作 =================
-            chkAutoStart = MakeCheck("开机自动启动（关闭窗口后在托盘运行）", 12, 760, 340);
+            chkAutoStart = MakeCheck("开机自动启动（关闭窗口后在托盘运行）", 12, 850, 340);
             chkAutoStart.CheckedChanged += chkAutoStart_CheckedChanged;
             Controls.Add(chkAutoStart);
             tips.SetToolTip(chkAutoStart, "写入当前用户启动项；开机自动启动，关闭设置窗口后在托盘待命，不弹设置面板");
 
             lblHotkey = new Label();
             lblHotkey.Text = "快捷键：Ctrl+Alt+B 幕布  ·  Ctrl+Alt+P 面板  ·  Ctrl+Alt+Q 退出";
-            lblHotkey.Location = new Point(12, 792);
+            lblHotkey.Location = new Point(12, 882);
             lblHotkey.Size = new Size(636, 22);
             lblHotkey.ForeColor = TextGray;
             lblHotkey.BackColor = Color.Transparent;
@@ -647,7 +749,7 @@ namespace ScreenCurtainTool
             // 以前快捷键写死在代码里，撞上输入法就只能改注册表。这里给个入口自己换。
             btnHotkey = new Button();
             btnHotkey.Text = "改键…";
-            btnHotkey.Location = new Point(652, 788);
+            btnHotkey.Location = new Point(652, 878);
             btnHotkey.Size = new Size(96, 26);
             btnHotkey.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
             btnHotkey.Click += btnHotkey_Click;
@@ -657,7 +759,7 @@ namespace ScreenCurtainTool
 
             Label lblHelpTitle = new Label();
             lblHelpTitle.Text = "使用说明";
-            lblHelpTitle.Location = new Point(12, 814);
+            lblHelpTitle.Location = new Point(12, 904);
             lblHelpTitle.AutoSize = true;
             lblHelpTitle.ForeColor = TextDark;
             lblHelpTitle.BackColor = Color.Transparent;
@@ -665,11 +767,12 @@ namespace ScreenCurtainTool
             Controls.Add(lblHelpTitle);
 
             Label lblHelp = new Label();
-            lblHelp.Text = "幕布：勾选左上「显示幕布」盖住所选屏幕，鼠标键盘照常使用\r\n" +
+            lblHelp.Text = "幕布：勾选左上「显示幕布」盖住所选屏幕，鼠标键盘照常使用；双击幕布可直接撤掉\r\n" +
                            "提醒：每到整点全屏显示时间，可选秒，出现后全程同一速度淡出\r\n" +
+                           "时段：勾「按时段自动铺幕布」后到点自己盖上、到点自己撤掉，跨午夜也支持\r\n" +
                            "截图：幕布和提醒不会进入截图/录屏，可正常截取桌面";
-            lblHelp.Location = new Point(12, 831);
-            lblHelp.Size = new Size(736, 48);
+            lblHelp.Location = new Point(12, 921);
+            lblHelp.Size = new Size(736, 70);
             lblHelp.ForeColor = TextGray;
             lblHelp.BackColor = Color.Transparent;
             lblHelp.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
@@ -712,8 +815,25 @@ namespace ScreenCurtainTool
 
             chkClock.Checked = settings.ShowClock;
             chkSeconds.Checked = settings.ShowSeconds;
+            chkHour12.Checked = settings.Hour12;
+            chkDate.Checked = settings.ShowDate;
             chkHint.Checked = settings.ShowHint;
             chkClickThrough.Checked = settings.ClickThrough;
+
+            suppressScheduleEvent = true;
+            chkSchedule.Checked = settings.ScheduleOn;
+            chkWeekdays.Checked = settings.ScheduleWeekdays;
+            SelectScheduleTime(cboScheduleFrom, settings.ScheduleFrom);
+            SelectScheduleTime(cboScheduleTo, settings.ScheduleTo);
+            suppressScheduleEvent = false;
+            UpdateScheduleUi();
+
+            int vol = Math.Max(0, Math.Min(100, settings.ChimeVolume));
+            tbVolume.Value = vol;
+            lblVolumeValue.Text = vol + "%";
+            int style = settings.ChimeStyle;
+            if (style < 0 || style > 2) style = 0;
+            cboChimeStyle.SelectedIndex = style;
 
             tbClockSize.Value = Math.Max(tbClockSize.Minimum, Math.Min(tbClockSize.Maximum, settings.TimeScale));
             lblClockSizeValue.Text = tbClockSize.Value + "%";
@@ -915,6 +1035,9 @@ namespace ScreenCurtainTool
             DateTime now = DateTime.Now;
 
             TickCountdown(now);
+
+            // 按时段自动铺/撤：进入/离开时间段的那一刻动手（用户手动改过就不抢回控制权）
+            if (settings.ScheduleOn) ApplyScheduleNow();
 
             if (settings.ReminderOn)
             {
@@ -1131,7 +1254,7 @@ namespace ScreenCurtainTool
             reminderSession = new ReminderSession(screens, shade, text, seconds, settings.ReminderOpacity,
                 settings.ReminderTimeScale, settings.ReminderShowSeconds);
             reminderSession.RaiseTop();   // 只抬一次，保证压过设置面板；淡出期间不再反复 relayer
-            if (chime) Chime.Play();
+            if (chime) Chime.Play(settings.ChimeStyle, settings.ChimeVolume);
         }
 
         private void CloseReminder()
@@ -1497,11 +1620,20 @@ namespace ScreenCurtainTool
 
             settings.ShowClock = chkClock.Checked;
             settings.ShowSeconds = chkSeconds.Checked;
+            settings.Hour12 = chkHour12.Checked;
+            settings.ShowDate = chkDate.Checked;
             settings.ShowHint = chkHint.Checked;
             settings.ClickThrough = chkClickThrough.Checked;
             settings.ReminderOn = chkReminder.Checked;
             settings.ReminderChime = chkChime.Checked;
             settings.ReminderShowSeconds = chkReminderShowSeconds.Checked;
+            if (sender == chkSchedule || sender == chkWeekdays)
+            {
+                settings.ScheduleOn = chkSchedule.Checked;
+                settings.ScheduleWeekdays = chkWeekdays.Checked;
+                UpdateScheduleUi();
+                ApplyScheduleNow();
+            }
             UpdateEnabledStates();
             SyncAll();
             UpdateReminderStatus();
@@ -1582,6 +1714,123 @@ namespace ScreenCurtainTool
             if (choice == null) return;
             settings.ReminderScreenKey = choice.Key;
             SettingsStore.Save(settings);
+        }
+
+        // ---------- 按时段自动 / 提醒声音 ----------
+
+        /// <summary>时段下拉：先灌满 15 分钟一格，配置里的非常规时间（09:07）在 SelectScheduleTime 里补进去</summary>
+        private ComboBox MakeScheduleCombo(int x, int y)
+        {
+            ComboBox cb = new ComboBox();
+            cb.DropDownStyle = ComboBoxStyle.DropDownList;
+            cb.FlatStyle = FlatStyle.Standard;
+            cb.Location = new Point(x, y);
+            cb.Size = new Size(120, 28);
+            cb.DropDown += Combo_DropDown;
+            cb.DropDownClosed += Combo_DropDownClosed;
+            for (int h = 0; h < 24; h++)
+                for (int m = 0; m < 60; m += 15)
+                    cb.Items.Add(h.ToString("00") + ":" + m.ToString("00"));
+            return cb;
+        }
+
+        private void SelectScheduleTime(ComboBox cb, string value)
+        {
+            if (cb == null) return;
+            TimeSpan t;
+            if (!ReminderSchedule.TryParseTimeOfDay(value, out t)) return;
+            string text = ClockRenderer.Hhmm(t);
+            int idx = cb.Items.IndexOf(text);
+            if (idx < 0)
+            {
+                cb.Items.Add(text);
+                idx = cb.Items.Count - 1;
+            }
+            bool before = suppressScheduleEvent;
+            suppressScheduleEvent = true;
+            try { cb.SelectedIndex = idx; }
+            finally { suppressScheduleEvent = before; }
+        }
+
+        private void UpdateScheduleUi()
+        {
+            bool on = chkSchedule != null && chkSchedule.Checked;
+            if (cboScheduleFrom != null) cboScheduleFrom.Enabled = on;
+            if (cboScheduleTo != null) cboScheduleTo.Enabled = on;
+            if (chkWeekdays != null) chkWeekdays.Enabled = on;
+        }
+
+        private void scheduleTime_Changed(object sender, EventArgs e)
+        {
+            if (!ready || suppressScheduleEvent) return;
+            TimeSpan t;
+            if (cboScheduleFrom.SelectedIndex >= 0
+                && ReminderSchedule.TryParseTimeOfDay(Convert.ToString(cboScheduleFrom.SelectedItem), out t))
+                settings.ScheduleFrom = ClockRenderer.Hhmm(t);
+            if (cboScheduleTo.SelectedIndex >= 0
+                && ReminderSchedule.TryParseTimeOfDay(Convert.ToString(cboScheduleTo.SelectedItem), out t))
+                settings.ScheduleTo = ClockRenderer.Hhmm(t);
+            ApplyScheduleNow();
+            SettingsStore.Save(settings);
+        }
+
+        /// <summary>
+        /// 只在「该不该盖」发生翻转时动手：时段内用户自己手动撤掉幕布不会被下一秒强行盖回来，
+        /// 一直等到时段结束；时段外手动盖上同理，等下一个时段开始再接管。
+        /// </summary>
+        private void ApplyScheduleNow()
+        {
+            if (!ready) return;
+            if (!settings.ScheduleOn)
+            {
+                if (scheduledOn)
+                {
+                    scheduledOn = false;
+                    if (curtains.Count > 0) HideCurtainForms();
+                }
+                return;
+            }
+
+            bool inBand = TimeBand.InBand(settings, DateTime.Now);
+            if (inBand == scheduledOn) return;
+            scheduledOn = inBand;
+            if (inBand)
+            {
+                if (curtains.Count == 0) ShowCurtain();
+            }
+            else
+            {
+                if (curtains.Count > 0) HideCurtainForms();
+            }
+        }
+
+        private void tbVolume_ValueChanged(object sender, EventArgs e)
+        {
+            if (lblVolumeValue != null) lblVolumeValue.Text = tbVolume.Value + "%";
+            if (!ready) return;
+            settings.ChimeVolume = tbVolume.Value;
+            QueueSave();
+        }
+
+        private void tbVolume_MouseUp(object sender, MouseEventArgs e)
+        {
+            if (!ready) return;
+            settings.ChimeVolume = tbVolume.Value;
+            StoreNow();
+        }
+
+        private void cboChimeStyle_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            if (!ready) return;
+            int i = cboChimeStyle.SelectedIndex;
+            if (i < 0 || i > 2) return;
+            settings.ChimeStyle = i;
+            SettingsStore.Save(settings);
+        }
+
+        private void btnChimeTest_Click(object sender, EventArgs e)
+        {
+            Chime.Play(settings.ChimeStyle, settings.ChimeVolume);
         }
 
         private void cboScreen_SelectedIndexChanged(object sender, EventArgs e)
@@ -1817,6 +2066,11 @@ namespace ScreenCurtainTool
                 suppressCurtainCheck = false;
             }
             TopMost = false;
+
+            // 手动撤幕（勾掉开关 / 托盘 / 热键 / 双击幕布 / 自动撤幕）后，把「时段自动」的当前判定同步成“已响应”，
+            // 否则时段还开着，下一秒定时器又会把幕布盖回来，用户会觉得双击根本没用。
+            if (settings != null && settings.ScheduleOn)
+                scheduledOn = TimeBand.InBand(settings, DateTime.Now);
         }
 
         private void CurtainForm_RescueRequested(object sender, EventArgs e)
@@ -1854,7 +2108,7 @@ namespace ScreenCurtainTool
             ShowPanel();
             if (tray != null)
             {
-                try { tray.ShowBalloonTip(2500, "已撤掉幕布", "右键应急出口生效，设置面板已打开。", ToolTipIcon.Info); }
+                try { tray.ShowBalloonTip(2500, "已撤掉幕布", "右键或双击幕布都能应急撤掉，设置面板已打开。", ToolTipIcon.Info); }
                 catch (Exception ex) { Program.LogOnce("托盘:气泡提示失败", ex); }
             }
         }
@@ -1889,6 +2143,144 @@ namespace ScreenCurtainTool
             UpdateTransparencyUi();
             SyncAll();
             StoreNow();
+        }
+
+        /// <summary>一键切预设：颜色、浓度、分屏覆盖一起换，切完立刻重铺</summary>
+        private void ApplyPreset(CurtainPreset preset)
+        {
+            if (preset == null) return;
+            CurtainPresets.Apply(settings, preset);
+            UpdateSwatchSelection();
+            UpdateTransparencyUi();
+            preview.Invalidate();
+            if (curtains.Count > 0)
+            {
+                for (int i = 0; i < curtains.Count; i++)
+                {
+                    try { curtains[i].ApplyColor(); } catch (Exception ex) { Program.LogOnce("预设:应用颜色失败", ex); }
+                }
+            }
+            SyncAll();
+            StoreNow();
+            if (tray != null)
+            {
+                try { tray.ShowBalloonTip(2000, "已切换预设", preset.Name, ToolTipIcon.Info); }
+                catch (Exception ex) { Program.LogOnce("托盘:气泡提示失败", ex); }
+            }
+        }
+
+        private void ExportConfig()
+        {
+            try
+            {
+                using (SaveFileDialog dlg = new SaveFileDialog())
+                {
+                    dlg.Title = "导出配置";
+                    dlg.Filter = "配置文件 (*.ini)|*.ini|所有文件 (*.*)|*.*";
+                    dlg.FileName = "电脑幕布-配置-" + DateTime.Now.ToString("yyyyMMdd") + ".ini";
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                    StoreNow();   // 先把内存里的当前状态落盘，导出的才是眼前看到的
+                    string src = SettingsStore.ActivePath;
+                    if (!File.Exists(src))
+                    {
+                        MessageBox.Show(this, "当前还没有配置文件可导出。\n改任意一项设置后会自动生成。", "导出配置",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+                    File.Copy(src, dlg.FileName, true);
+                    MessageBox.Show(this, "已导出到：\n" + dlg.FileName, "导出配置",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            }
+            catch (Exception ex)
+            {
+                Program.LogOnce("配置:导出失败", ex);
+                MessageBox.Show(this, "导出失败：" + ex.Message, "导出配置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void ImportConfig()
+        {
+            try
+            {
+                using (OpenFileDialog dlg = new OpenFileDialog())
+                {
+                    dlg.Title = "导入配置";
+                    dlg.Filter = "配置文件 (*.ini)|*.ini|所有文件 (*.*)|*.*";
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                    SettingsStore.LoadFrom(dlg.FileName, settings);
+                    SettingsStore.Save(settings);
+                    LoadSettingsToUi();
+                    UpdateEnabledStates();
+                    nextReminderAt = DateTime.MinValue;
+                    lastReminderKey = "";
+                    if (curtains.Count > 0)
+                    {
+                        HideCurtainForms();
+                        ShowCurtain();
+                    }
+                    scheduledOn = false;
+                    ApplyScheduleNow();
+                    SyncAll();
+                    UpdateReminderStatus();
+                    if (tray != null)
+                    {
+                        try { tray.ShowBalloonTip(2500, "已导入配置", Path.GetFileName(dlg.FileName), ToolTipIcon.Info); }
+                        catch (Exception ex) { Program.LogOnce("托盘:气泡提示失败", ex); }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Program.LogOnce("配置:导入失败", ex);
+                MessageBox.Show(this, "导入失败：" + ex.Message, "导入配置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        /// <summary>便携模式开关：在 exe 旁边建/删 portable.txt，并把已有配置搬过去，不丢设置</summary>
+        private void SwitchPortable()
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(Application.ExecutablePath);
+                string flag = Path.Combine(dir, "portable.txt");
+                string appDataIni = Path.Combine(
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "电脑幕布"),
+                    "settings.ini");
+                string portableIni = Path.Combine(dir, "settings.ini");
+                bool wasPortable = SettingsStore.UsePortable;
+
+                StoreNow();   // 切之前先把当前状态写进“旧位置”
+
+                if (wasPortable)
+                {
+                    if (File.Exists(flag)) File.Delete(flag);
+                    MessageBox.Show(this,
+                        "已关闭便携模式。\n\n配置改回 %APPDATA%\\电脑幕布\\settings.ini。\n" +
+                        "exe 旁边的 settings.ini 保留未动，可自行删除。", "便携模式",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                else
+                {
+                    File.WriteAllText(flag, "存在这个文件时，配置写在同目录的 settings.ini 里，可整目录拷走。\r\n");
+                    if (!File.Exists(portableIni) && File.Exists(appDataIni))
+                    {
+                        try { File.Copy(appDataIni, portableIni, true); }
+                        catch (Exception ex) { Program.LogOnce("便携模式:迁移配置失败", ex); }
+                    }
+                    MessageBox.Show(this,
+                        "已开启便携模式。\n\n配置写在 exe 同目录的 settings.ini，" +
+                        "整个文件夹拷到别的电脑也带着设置。", "便携模式",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            }
+            catch (Exception ex)
+            {
+                Program.LogOnce("便携模式:切换失败", ex);
+                MessageBox.Show(this, "切换失败：" + ex.Message, "便携模式", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         private void SetYieldFullscreen(bool on)
@@ -1960,6 +2352,28 @@ namespace ScreenCurtainTool
             }
             menu.Items.Add(miOpacity);
 
+            // 护眼 / 专注 / 极淡 / 深蓝：换场景不用再逐项拖滑块
+            ToolStripMenuItem miPreset = new ToolStripMenuItem("快速预设");
+            ToolStripMenuItem[] presetItems = new ToolStripMenuItem[CurtainPresets.All.Length];
+            for (int i = 0; i < CurtainPresets.All.Length; i++)
+            {
+                CurtainPreset preset = CurtainPresets.All[i];
+                ToolStripMenuItem item = new ToolStripMenuItem(preset.Name);
+                item.Click += delegate { ApplyPreset(preset); };
+                miPreset.DropDownItems.Add(item);
+                presetItems[i] = item;
+            }
+            menu.Items.Add(miPreset);
+
+            ToolStripMenuItem miConfig = new ToolStripMenuItem("配置");
+            miConfig.DropDownItems.Add("导出配置…", null, delegate { ExportConfig(); });
+            miConfig.DropDownItems.Add("导入配置…", null, delegate { ImportConfig(); });
+            miConfig.DropDownItems.Add(new ToolStripSeparator());
+            ToolStripMenuItem miPortable = new ToolStripMenuItem("便携模式（配置跟随 exe）");
+            miPortable.Click += delegate { SwitchPortable(); };
+            miConfig.DropDownItems.Add(miPortable);
+            menu.Items.Add(miConfig);
+
             ToolStripMenuItem miYield = new ToolStripMenuItem("全屏程序时自动让位");
             miYield.Click += delegate { SetYieldFullscreen(!settings.YieldFullscreen); };
             menu.Items.Add(miYield);
@@ -1980,6 +2394,15 @@ namespace ScreenCurtainTool
                         && settings.Transparency == quickOpacity[i];
                 }
                 miYield.Checked = settings.YieldFullscreen;
+                miPortable.Checked = SettingsStore.UsePortable;
+                for (int i = 0; i < presetItems.Length; i++)
+                {
+                    CurtainPreset p = CurtainPresets.All[i];
+                    presetItems[i].Checked = settings.PerScreenColors.Count == 0
+                        && settings.PerScreenTransparency.Count == 0
+                        && settings.CurtainColor.ToArgb() == p.Color.ToArgb()
+                        && settings.Transparency == p.Transparency;
+                }
             };
             tray.ContextMenuStrip = menu;
         }

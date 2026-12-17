@@ -39,10 +39,12 @@ namespace ScreenCurtainTool
             Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs e)
             {
                 LogCrash(e.Exception, "界面线程");
+                MaybeAutoRestart("界面线程");
             };
             AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
             {
                 LogCrash(e.ExceptionObject as Exception, "后台线程");
+                MaybeAutoRestart("后台线程");
             };
 
             bool testMode = false;
@@ -57,6 +59,7 @@ namespace ScreenCurtainTool
                 if (string.Equals(args[i], "--test", StringComparison.OrdinalIgnoreCase)) testMode = true;
                 if (string.Equals(args[i], "--selftest", StringComparison.OrdinalIgnoreCase)) selfTestMode = true;
                 if (string.Equals(args[i], "--startup", StringComparison.OrdinalIgnoreCase)) startInTray = true;
+                if (string.Equals(args[i], "--restarted", StringComparison.OrdinalIgnoreCase)) autoRestarted = true;
                 if (string.Equals(args[i], "--snapshot-dialog", StringComparison.OrdinalIgnoreCase))
                 {
                     dialogSnapshotMode = true;
@@ -150,6 +153,7 @@ namespace ScreenCurtainTool
 
             try
             {
+                appRunning = true;
                 Application.Run(new ControlPanel(startInTray));
             }
             finally
@@ -360,6 +364,86 @@ namespace ScreenCurtainTool
             check(ReminderSchedule.LeftText(TimeSpan.FromMinutes(59)) == "59 分钟后", "剩余时间：59 分钟");
             check(ReminderSchedule.LeftText(TimeSpan.FromMinutes(135)) == "2 小时 15 分钟后", "剩余时间：135 分钟 → 2 小时 15 分钟后");
 
+            // 9) 12 小时制与日期
+            DateTime noon = new DateTime(2026, 12, 17, 12, 5, 9);
+            DateTime midnight = new DateTime(2026, 12, 18, 0, 5, 9);
+            DateTime afternoon = new DateTime(2026, 12, 17, 15, 24, 5);
+            check(ClockRenderer.FormatTime(noon, false, true) == "12:05:09", "12/24 小时制：24 小时制带秒");
+            check(ClockRenderer.FormatTime(noon, false, false) == "12:05", "12/24 小时制：24 小时制不带秒");
+            check(ClockRenderer.FormatTime(afternoon, true, false) == "下午 3:24", "12 小时制：15:24 → 下午 3:24");
+            check(ClockRenderer.FormatTime(midnight, true, false) == "上午 12:05", "12 小时制：0:05 → 上午 12:05（不是 0 点）");
+            check(ClockRenderer.FormatTime(new DateTime(2026, 12, 17, 11, 5, 0), true, true) == "上午 11:05:00",
+                "12 小时制：11:05 仍是上午、带秒补零");
+            check(ClockRenderer.DateText(new DateTime(2026, 12, 17)) == "12月17日 周四", "日期：2026-12-17 → 12月17日 周四");
+            check(ClockRenderer.DateText(new DateTime(2026, 12, 20)) == "12月20日 周日", "日期：2026-12-20 → 周日");
+            check(ClockRenderer.Hhmm(new TimeSpan(8, 5, 0)) == "08:05", "时刻归一：8:05 → 08:05");
+
+            // 10) 按时段自动铺/撤
+            CurtainSettings band = new CurtainSettings();
+            band.ScheduleOn = true;
+            band.ScheduleFrom = "09:00";
+            band.ScheduleTo = "18:00";
+            check(TimeBand.InBand(band, new DateTime(2026, 12, 17, 12, 0, 0)), "时段：12:00 在 09:00-18:00 内");
+            check(!TimeBand.InBand(band, new DateTime(2026, 12, 17, 8, 59, 0)), "时段：08:59 在段外");
+            check(!TimeBand.InBand(band, new DateTime(2026, 12, 17, 18, 0, 0)), "时段：正好 18:00 已算段外（左闭右开）");
+            band.ScheduleFrom = "22:00";
+            band.ScheduleTo = "06:00";
+            check(TimeBand.InBand(band, new DateTime(2026, 12, 17, 23, 30, 0)), "时段：跨午夜 23:30 在内");
+            check(TimeBand.InBand(band, new DateTime(2026, 12, 18, 5, 59, 0)), "时段：跨午夜 05:59 在内");
+            check(!TimeBand.InBand(band, new DateTime(2026, 12, 18, 6, 0, 0)), "时段：跨午夜 06:00 已结束");
+            band.ScheduleWeekdays = true;
+            check(!TimeBand.InBand(band, new DateTime(2026, 12, 19, 23, 30, 0)), "时段：仅工作日时周六不铺（2026-12-19 周六）");
+            band.ScheduleWeekdays = false;
+            band.ScheduleOn = false;
+            check(!TimeBand.InBand(band, new DateTime(2026, 12, 17, 12, 0, 0)), "时段：总开关关掉后一律不铺");
+            band.ScheduleOn = true;
+            band.ScheduleFrom = "09:00";
+            band.ScheduleTo = "09:00";
+            check(!TimeBand.InBand(band, new DateTime(2026, 12, 17, 9, 0, 0)), "时段：起止相同视为不启用（不然会全天盖着）");
+
+            // 11) 提醒声音
+            CurtainSettings snd = new CurtainSettings();
+            SettingsStore.ApplySetting(snd, "ChimeVolume", "120");
+            check(snd.ChimeVolume == 100, "提示音：音量 120 被夹到 100");
+            SettingsStore.ApplySetting(snd, "ChimeVolume", "-5");
+            check(snd.ChimeVolume == 0, "提示音：音量负数被夹到 0");
+            SettingsStore.ApplySetting(snd, "ChimeStyle", "9");
+            check(snd.ChimeStyle == 0, "提示音：音色 9 是脏值，保持默认 0");
+            SettingsStore.ApplySetting(snd, "ChimeStyle", "2");
+            check(snd.ChimeStyle == 2, "提示音：音色 2 生效");
+            check(Chime.LengthOf(0) > Chime.LengthOf(2) && Chime.LengthOf(2) > Chime.LengthOf(1),
+                "提示音：三音最长、叮咚居中、单音最短");
+
+            // 12) 配置导入导出 / 便携模式
+            SettingsStore.ApplySetting(snd, "ScheduleFrom", "6:7");
+            check(snd.ScheduleFrom == "06:07", "配置解析：ScheduleFrom 写 6:7 归一成 06:07");
+            snd.ScheduleFrom = "09:00";
+            SettingsStore.ApplySetting(snd, "ScheduleFrom", "写坏了");
+            check(snd.ScheduleFrom == "09:00", "配置解析：ScheduleFrom 脏值保留原值");
+            check(!string.IsNullOrEmpty(SettingsStore.ActivePath), "便携模式：配置路径非空");
+            bool portableFlag = File.Exists(Path.Combine(Application.StartupPath, "portable.txt"))
+                || File.Exists(Path.Combine(Application.StartupPath, "settings.ini"));
+            check(SettingsStore.UsePortable == portableFlag,
+                "便携模式：exe 旁有 portable.txt 或 settings.ini 时判定为便携");
+
+            CurtainSettings imported = new CurtainSettings();
+            imported.Transparency = 88;
+            imported.CurtainColor = Color.FromArgb(1, 2, 3);
+            imported.PerScreenTransparency[devB] = 55;
+            SettingsStore.ResetToDefaults(imported);
+            check(imported.Transparency == new CurtainSettings().Transparency, "导入：ResetToDefaults 把透明度恢复出厂");
+            check(imported.PerScreenTransparency.Count == 0, "导入：ResetToDefaults 顺手清掉分屏浓度");
+
+            // 13) 预设方案
+            CurtainSettings ps2 = new CurtainSettings();
+            ps2.PerScreenColors[devB] = Color.Red;
+            ps2.PerScreenTransparency[devB] = 80;
+            CurtainPresets.Apply(ps2, CurtainPresets.All[2]);
+            check(ps2.Transparency == 10 && ps2.CurtainColor.ToArgb() == Color.Black.ToArgb(),
+                "预设：选「极淡」后浓度 10%、纯黑");
+            check(ps2.PerScreenColors.Count == 0 && ps2.PerScreenTransparency.Count == 0,
+                "预设：应用后清掉分屏单独配色/浓度（否则副屏还是旧的）");
+
             sb.AppendLine("------------------------------------------------------------");
             sb.AppendLine(fail == 0 ? "全部通过。" : ("失败 " + fail + " 项。"));
 
@@ -459,6 +543,49 @@ namespace ScreenCurtainTool
                     System.Text.Encoding.UTF8);
             }
             catch { /* 日志自身失败时不再记录，避免递归 */ }
+        }
+
+        // ---------- 崩溃后自动重启 ----------
+
+        private static bool appRunning;                       // Application.Run 已进入（自检/快照/--test 分支不重启）
+        private static bool autoRestarted;                    // 本次进程是“崩溃后重启”起来的
+        private static DateTime lastRestartAt = DateTime.MinValue;
+
+        /// <summary>
+        /// 崩溃兜底：写完 crash.log 再拉一个干净的新进程。
+        /// 三重限制——只在正常界面模式下、120 秒内只重启一次、重启出来的进程不再重启
+        /// （否则一个必崩的 bug 会变成无限重启，把机器拖死）。
+        /// </summary>
+        internal static void MaybeAutoRestart(string source)
+        {
+            try
+            {
+                if (!appRunning) return;
+                if (autoRestarted) return;
+                if (lastRestartAt != DateTime.MinValue && (DateTime.Now - lastRestartAt).TotalSeconds < 120) return;
+
+                string guard = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "crash.guard");
+                try
+                {
+                    if (File.Exists(guard))
+                    {
+                        DateTime t = File.GetLastWriteTime(guard);
+                        if ((DateTime.Now - t).TotalSeconds < 120) return;
+                    }
+                }
+                catch (Exception ex) { Program.LogOnce("崩溃重启:读守卫文件失败", ex); }
+
+                lastRestartAt = DateTime.Now;
+                try { File.WriteAllText(guard, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + source + "\r\n"); }
+                catch (Exception ex) { Program.LogOnce("崩溃重启:写守卫文件失败", ex); }
+
+                ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath);
+                psi.Arguments = "--restarted" + (Application.OpenForms.Count == 0 ? " --startup" : "");
+                psi.UseShellExecute = false;
+                psi.WorkingDirectory = Path.GetDirectoryName(Application.ExecutablePath);
+                Process.Start(psi);
+            }
+            catch (Exception ex) { Program.LogOnce("崩溃重启:拉起新进程失败", ex); }
         }
     }
 

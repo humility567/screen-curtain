@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -16,9 +17,9 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("电脑幕布")]
 [assembly: System.Reflection.AssemblyDescription("遮屏幕布 + 整点提醒")]
 [assembly: System.Reflection.AssemblyProduct("电脑幕布")]
-[assembly: System.Reflection.AssemblyVersion("1.11.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.11.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.11.0")]
+[assembly: System.Reflection.AssemblyVersion("1.12.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.12.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.12.0")]
 [assembly: System.Reflection.AssemblyCopyright("MIT License")]
 
 namespace ScreenCurtainTool
@@ -434,9 +435,15 @@ namespace ScreenCurtainTool
         public int ReminderTimeScale = 100; // 整点提醒字号百分比，50 - 200；与幕布时钟分开
         public bool ReminderShowSeconds = false; // 整点提醒是否显示秒
 
+        // 时钟文字外观：默认 24 小时制；12 小时制显示「下午 3:24」，可选再带一行日期
+        public bool Hour12 = false;
+        public bool ShowDate = false;
+
         // 整点提醒
         public bool ReminderOn = false;    // 每到整点弹一次提醒
         public bool ReminderChime = false; // 提醒时放一段钢琴三音
+        public int ChimeVolume = 70;       // 提示音音量 0-100，0 = 静音
+        public int ChimeStyle = 0;         // 0 钢琴三音 / 1 单音钟 / 2 双音（叮咚）
         public int ReminderSeconds = 7;    // 提醒从出现到完全消失的秒数（全程匀速淡出）
         public int ReminderOpacity = 88;   // 提醒幕布浓度，10 - 100，越大越不透明
         public string ReminderScreenKey = ""; // "ALL" 或显示器设备名；空 = 跟随幕布的显示屏幕
@@ -448,6 +455,12 @@ namespace ScreenCurtainTool
 
         // 自动撤幕：0 = 不自动；否则幕布盖上多少分钟后自己撤掉
         public int AutoHideMinutes = 0;
+
+        // 按时段自动铺/撤：到点自动盖上，过了结束时刻自动撤掉；支持跨午夜与「仅工作日」
+        public bool ScheduleOn = false;
+        public string ScheduleFrom = "09:00";
+        public string ScheduleTo = "18:00";
+        public bool ScheduleWeekdays = false;
 
         // 前台跑全屏程序（游戏/播放器/PPT）时自动把幕布让开，退出全屏再自己盖回来
         public bool YieldFullscreen = false;
@@ -490,7 +503,45 @@ namespace ScreenCurtainTool
     {
         public static string Text(CurtainSettings s)
         {
-            return s.ShowSeconds ? DateTime.Now.ToString("HH:mm:ss") : DateTime.Now.ToString("HH:mm");
+            return FormatTime(DateTime.Now, s.Hour12, s.ShowSeconds);
+        }
+
+        /// <summary>时间文本：24 小时制 HH:mm(:ss)；12 小时制「下午 3:24(:05)」</summary>
+        public static string FormatTime(DateTime t, bool hour12, bool showSeconds)
+        {
+            if (!hour12) return showSeconds ? t.ToString("HH:mm:ss") : t.ToString("HH:mm");
+            int h = t.Hour % 12;
+            if (h == 0) h = 12;
+            return (t.Hour < 12 ? "上午 " : "下午 ") + h + ":" + t.Minute.ToString("00")
+                + (showSeconds ? ":" + t.Second.ToString("00") : "");
+        }
+
+        /// <summary>日期文本：12月17日 周四</summary>
+        public static string DateText(DateTime t)
+        {
+            string[] week = new string[] { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
+            return t.Month + "月" + t.Day + "日 " + week[(int)t.DayOfWeek];
+        }
+
+        /// <summary>TimeSpan → HH:mm，存配置用（8:5 这种随手写法会被归一）</summary>
+        public static string Hhmm(TimeSpan t)
+        {
+            return ((int)t.TotalHours).ToString("00") + ":" + t.Minutes.ToString("00");
+        }
+
+        private static Font dateFont;
+        private static float dateFontSize;
+
+        /// <summary>日期那行的小字：按幕布字号比例缓存，避免每秒重画都新建 GDI 字体句柄</summary>
+        public static Font DateFont(float pixelSize)
+        {
+            if (dateFont == null || Math.Abs(dateFontSize - pixelSize) > 0.5f)
+            {
+                if (dateFont != null) dateFont.Dispose();
+                dateFontSize = pixelSize;
+                dateFont = new Font("Segoe UI", pixelSize, FontStyle.Bold, GraphicsUnit.Pixel);
+            }
+            return dateFont;
         }
 
         public static StringAlignment Horizontal(int pos)
@@ -547,13 +598,39 @@ namespace ScreenCurtainTool
                 RectangleF shadowRect = rect;
                 shadowRect.Offset(0, Math.Max(2f, font.Size * 0.03f));
 
-                using (SolidBrush shadow = new SolidBrush(dark ? Color.FromArgb(70, 0, 0, 0) : Color.FromArgb(60, 255, 255, 255)))
+                if (!s.ShowDate)
                 {
-                    g.DrawString(text, font, shadow, shadowRect, sf);
+                    using (SolidBrush shadow = new SolidBrush(dark ? Color.FromArgb(70, 0, 0, 0) : Color.FromArgb(60, 255, 255, 255)))
+                    using (SolidBrush fore = new SolidBrush(dark ? Color.White : Color.Black))
+                    {
+                        g.DrawString(text, font, shadow, shadowRect, sf);
+                        g.DrawString(text, font, fore, rect, sf);
+                    }
+                    return;
                 }
+
+                // 带日期时把「时间 + 日期」当成一整块来对齐：贴底那两行才不会把日期顶出屏幕外
+                float timeH = font.Size * 1.20f;
+                float datePx = Math.Max(11f, font.Size * 0.26f);
+                float dateH = datePx * 1.60f;
+                float blockH = timeH + dateH * 0.80f;
+                float top;
+                if (sf.LineAlignment == StringAlignment.Near) top = rect.Top;
+                else if (sf.LineAlignment == StringAlignment.Far) top = rect.Bottom - blockH;
+                else top = rect.Top + (rect.Height - blockH) / 2f;
+                if (top < rect.Top) top = rect.Top;
+
+                RectangleF timeRect = new RectangleF(rect.X, top, rect.Width, timeH);
+                RectangleF dateRect = new RectangleF(rect.X, top + timeH * 0.98f, rect.Width, dateH);
+                RectangleF timeShadow = timeRect;
+                timeShadow.Offset(0, Math.Max(2f, font.Size * 0.03f));
+
+                using (SolidBrush shadow = new SolidBrush(dark ? Color.FromArgb(70, 0, 0, 0) : Color.FromArgb(60, 255, 255, 255)))
                 using (SolidBrush fore = new SolidBrush(dark ? Color.White : Color.Black))
                 {
-                    g.DrawString(text, font, fore, rect, sf);
+                    g.DrawString(text, font, shadow, timeShadow, sf);
+                    g.DrawString(text, font, fore, timeRect, sf);
+                    g.DrawString(DateText(DateTime.Now), DateFont(datePx), fore, dateRect, sf);
                 }
             }
         }
@@ -611,12 +688,92 @@ namespace ScreenCurtainTool
         /// </summary>
         internal static bool ReadOnly;
 
-        private static string FilePath
+        /// <summary>
+        /// 便携模式：exe 旁边放着 portable.txt（或干脆已经有一份 settings.ini）时，
+        /// 配置就跟着程序走，不写 %APPDATA% —— 放 U 盘、换机器、整目录拷走都能带着设置。
+        /// </summary>
+        internal static bool UsePortable
         {
             get
             {
-                string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "电脑幕布");
-                return System.IO.Path.Combine(dir, "settings.ini");
+                try
+                {
+                    string dir = System.IO.Path.GetDirectoryName(Application.ExecutablePath);
+                    if (string.IsNullOrEmpty(dir)) return false;
+                    if (System.IO.File.Exists(System.IO.Path.Combine(dir, "portable.txt"))) return true;
+                    return System.IO.File.Exists(System.IO.Path.Combine(dir, "settings.ini"));
+                }
+                catch { return false; }
+            }
+        }
+
+        /// <summary>当前真正在用的配置文件（导入/导出、文档、自检都走这里，避免各说各话）</summary>
+        internal static string ActivePath
+        {
+            get
+            {
+                if (UsePortable)
+                {
+                    string dir = System.IO.Path.GetDirectoryName(Application.ExecutablePath);
+                    return System.IO.Path.Combine(dir, "settings.ini");
+                }
+                string appData = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "电脑幕布");
+                return System.IO.Path.Combine(appData, "settings.ini");
+            }
+        }
+
+        private static string FilePath
+        {
+            get { return ActivePath; }
+        }
+
+        /// <summary>
+        /// 把指定文件整份读进来（导入配置用）：先恢复出厂值再逐行覆盖，
+        /// 否则被导入文件里缺的键会留着上一份配置的值，出现「导入了但没说的地方还是旧的」。
+        /// </summary>
+        public static void LoadFrom(string path, CurtainSettings s)
+        {
+            if (s == null || string.IsNullOrEmpty(path)) return;
+            try
+            {
+                if (!System.IO.File.Exists(path)) return;
+                ResetToDefaults(s);
+                string[] lines = System.IO.File.ReadAllLines(path);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i];
+                    int idx = line.IndexOf('=');
+                    if (idx <= 0) continue;
+                    ApplySetting(s, line.Substring(0, idx).Trim(), line.Substring(idx + 1).Trim());
+                }
+                if (string.IsNullOrEmpty(s.ReminderScreenKey)) s.ReminderScreenKey = s.ScreenKey;
+                if (s.ReminderColor.IsEmpty) s.ReminderColor = s.CurtainColor;
+            }
+            catch (Exception ex) { Program.LogOnce("配置:导入失败（保持原有设置）", ex); }
+        }
+
+        /// <summary>恢复出厂值：反射复制，以后加字段不用记着回来同步第二份清单</summary>
+        public static void ResetToDefaults(CurtainSettings target)
+        {
+            if (target == null) return;
+            CurtainSettings def = new CurtainSettings();
+            System.Reflection.FieldInfo[] fields = typeof(CurtainSettings).GetFields(
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+            for (int i = 0; i < fields.Length; i++)
+            {
+                System.Reflection.FieldInfo f = fields[i];
+                object val = f.GetValue(def);
+                IDictionary srcDict = val as IDictionary;
+                if (srcDict != null)
+                {
+                    IDictionary dstDict = f.GetValue(target) as IDictionary;
+                    if (dstDict == null) continue;
+                    dstDict.Clear();
+                    foreach (DictionaryEntry entry in srcDict) dstDict[entry.Key] = entry.Value;
+                    continue;
+                }
+                f.SetValue(target, val);
             }
         }
 
@@ -741,6 +898,34 @@ namespace ScreenCurtainTool
                         break;
                     }
                 case "YieldFullscreen": s.YieldFullscreen = v == "1"; break;
+                case "Hour12": s.Hour12 = v == "1"; break;
+                case "ShowDate": s.ShowDate = v == "1"; break;
+                case "ChimeVolume":
+                    {
+                        int vol;
+                        if (int.TryParse(v, out vol)) s.ChimeVolume = Math.Max(0, Math.Min(100, vol));
+                        break;
+                    }
+                case "ChimeStyle":
+                    {
+                        int st;
+                        if (int.TryParse(v, out st) && st >= 0 && st <= 2) s.ChimeStyle = st;
+                        break;
+                    }
+                case "ScheduleOn": s.ScheduleOn = v == "1"; break;
+                case "ScheduleFrom":
+                    {
+                        TimeSpan from;
+                        if (ReminderSchedule.TryParseTimeOfDay(v, out from)) s.ScheduleFrom = ClockRenderer.Hhmm(from);
+                        break;
+                    }
+                case "ScheduleTo":
+                    {
+                        TimeSpan to;
+                        if (ReminderSchedule.TryParseTimeOfDay(v, out to)) s.ScheduleTo = ClockRenderer.Hhmm(to);
+                        break;
+                    }
+                case "ScheduleWeekdays": s.ScheduleWeekdays = v == "1"; break;
                 case "HotkeyToggle": if (HotkeyCombo.TryParse(v, out dummyHotkey)) s.HotkeyToggle = dummyHotkey.ToText(); break;
                 case "HotkeyPanel": if (HotkeyCombo.TryParse(v, out dummyHotkey)) s.HotkeyPanel = dummyHotkey.ToText(); break;
                 case "HotkeyQuit": if (HotkeyCombo.TryParse(v, out dummyHotkey)) s.HotkeyQuit = dummyHotkey.ToText(); break;
@@ -782,6 +967,14 @@ namespace ScreenCurtainTool
                     "ReminderAt=" + s.ReminderAt,
                     "AutoHideMinutes=" + s.AutoHideMinutes,
                     "YieldFullscreen=" + (s.YieldFullscreen ? "1" : "0"),
+                    "Hour12=" + (s.Hour12 ? "1" : "0"),
+                    "ShowDate=" + (s.ShowDate ? "1" : "0"),
+                    "ChimeVolume=" + s.ChimeVolume,
+                    "ChimeStyle=" + s.ChimeStyle,
+                    "ScheduleOn=" + (s.ScheduleOn ? "1" : "0"),
+                    "ScheduleFrom=" + s.ScheduleFrom,
+                    "ScheduleTo=" + s.ScheduleTo,
+                    "ScheduleWeekdays=" + (s.ScheduleWeekdays ? "1" : "0"),
                     "HotkeyToggle=" + s.HotkeyToggle,
                     "HotkeyPanel=" + s.HotkeyPanel,
                     "HotkeyQuit=" + s.HotkeyQuit,
@@ -839,42 +1032,73 @@ namespace ScreenCurtainTool
         }
     }
 
-    /// <summary>提示音：内存里合成一段钢琴三音下行（E4→C4→A3，A2 垫底），不依赖外部音频文件</summary>
+    /// <summary>
+    /// 提示音：全部在内存里合成，不依赖外部音频文件。
+    /// style 0 = 钢琴三音下行（E4→C4→A3，A2 垫底）5.6 秒；1 = 单音「叮」；2 = 双音「叮咚」。
+    /// 音量在合成时按峰值缩放：SoundPlayer 本身没法调音量，只能把音量烘进波形。
+    /// </summary>
     internal static class Chime
     {
         private const int Rate = 44100;
-        private const double Length = 5.6;
         private const double PeakTarget = 0.130;
-        private static SoundPlayer player;
+        private static readonly Dictionary<string, SoundPlayer> players = new Dictionary<string, SoundPlayer>();
 
-        public static void Play()
+        public static void Play(int style, int volume)
         {
             try
             {
-                if (player == null)
+                int v = Math.Max(0, Math.Min(100, volume));
+                if (v <= 0) return;
+                if (style < 0 || style > 2) style = 0;
+                int bucket = Math.Max(10, v - (v % 10));   // 每 10% 一档，缓存不会随拖动无限增长
+                string key = style + ":" + bucket;
+
+                SoundPlayer player;
+                if (!players.TryGetValue(key, out player))
                 {
-                    MemoryStream ms = BuildWav();
-                    player = new SoundPlayer(ms);
+                    if (players.Count >= 24) players.Clear();
+                    player = new SoundPlayer(BuildWav(style, bucket));
                     player.Load();
+                    players[key] = player;
                 }
                 player.Play();
             }
             catch (Exception ex) { Program.LogOnce("提示音:播放失败", ex); }
         }
 
-        private static MemoryStream BuildWav()
+        internal static double LengthOf(int style)
         {
-            int samples = (int)Math.Round(Rate * Length);
+            if (style == 1) return 1.4;
+            if (style == 2) return 2.0;
+            return 5.6;
+        }
+
+        private static MemoryStream BuildWav(int style, int volume)
+        {
+            double length = LengthOf(style);
+            int samples = (int)Math.Round(Rate * length);
             double[] buffer = new double[samples];
 
-            Note(buffer, 329.63, 0.00, 2.5, 1.00);  // E4
-            Note(buffer, 261.63, 0.34, 2.5, 0.95);  // C4
-            Note(buffer, 220.00, 0.68, 2.8, 0.92);  // A3
-            Note(buffer, 110.00, 0.72, 3.2, 0.55);  // A2 垫底
+            if (style == 1)
+            {
+                Note(buffer, 880.00, 0.00, 1.2, 0.95);
+            }
+            else if (style == 2)
+            {
+                Note(buffer, 880.00, 0.00, 0.9, 0.95);
+                Note(buffer, 659.25, 0.22, 1.2, 0.90);
+            }
+            else
+            {
+                Note(buffer, 329.63, 0.00, 2.5, 1.00);  // E4
+                Note(buffer, 261.63, 0.34, 2.5, 0.95);  // C4
+                Note(buffer, 220.00, 0.68, 2.8, 0.92);  // A3
+                Note(buffer, 110.00, 0.72, 3.2, 0.55);  // A2 垫底
 
-            Echo(buffer, 0.18, 0.26);
-            Echo(buffer, 0.36, 0.15);
-            Echo(buffer, 0.55, 0.08);
+                Echo(buffer, 0.18, 0.26);
+                Echo(buffer, 0.36, 0.15);
+                Echo(buffer, 0.55, 0.08);
+            }
 
             double peak = 0.0;
             for (int i = 0; i < samples; i++)
@@ -882,7 +1106,11 @@ namespace ScreenCurtainTool
                 double v = Math.Abs(buffer[i]);
                 if (v > peak) peak = v;
             }
-            double gain = peak > 0.0001 ? PeakTarget / peak : 0.0;
+            // 音量按 70% 为基准等比缩放：拖到 100% 也不会削顶失真，拖到 10% 还能听见
+            double target = PeakTarget * (volume / 70.0);
+            if (target > 0.35) target = 0.35;
+            if (target < 0.02) target = 0.02;
+            double gain = peak > 0.0001 ? target / peak : 0.0;
             if (gain > 1.0) gain = 1.0;
 
             MemoryStream ms = new MemoryStream();
@@ -1101,6 +1329,69 @@ namespace ScreenCurtainTool
             {
                 try { forms[i].SetOpacityAlpha(alpha); } catch { }
             }
+        }
+    }
+
+    /// <summary>一套现成的外观：换场景（护眼 / 专注 / 极淡 / 深蓝）时一键切换，不用再逐项拖滑块</summary>
+    internal class CurtainPreset
+    {
+        public string Name;
+        public Color Color;
+        public int Transparency;
+        public bool ShowClock;
+
+        public CurtainPreset(string name, Color color, int transparency, bool showClock)
+        {
+            Name = name;
+            Color = color;
+            Transparency = transparency;
+            ShowClock = showClock;
+        }
+    }
+
+    internal static class CurtainPresets
+    {
+        public static readonly CurtainPreset[] All = new CurtainPreset[]
+        {
+            new CurtainPreset("护眼（深灰 35%）", Color.FromArgb(0x1E, 0x1E, 0x1E), 35, true),
+            new CurtainPreset("专注（纯黑 95%）", Color.Black, 95, true),
+            new CurtainPreset("极淡（纯黑 10%）", Color.Black, 10, true),
+            new CurtainPreset("深蓝（30%）", Color.FromArgb(0x0B, 0x25, 0x45), 30, true)
+        };
+
+        /// <summary>
+        /// 预设落到设置上：连分屏单独配的颜色/浓度一起清掉。
+        /// 不清的话“选了极淡但副屏还是 70%”，用户会以为预设没生效。
+        /// </summary>
+        public static void Apply(CurtainSettings s, CurtainPreset p)
+        {
+            if (s == null || p == null) return;
+            s.CurtainColor = p.Color;
+            s.Transparency = Math.Max(0, Math.Min(95, p.Transparency));
+            s.ShowClock = p.ShowClock;
+            s.PerScreenColors.Clear();
+            s.PerScreenTransparency.Clear();
+        }
+    }
+
+    /// <summary>按时段自动铺/撤幕：只回答一个问题——「现在这一刻该不该盖着」</summary>
+    internal static class TimeBand
+    {
+        public static bool InBand(CurtainSettings s, DateTime now)
+        {
+            if (s == null || !s.ScheduleOn) return false;
+            if (s.ScheduleWeekdays
+                && (now.DayOfWeek == DayOfWeek.Saturday || now.DayOfWeek == DayOfWeek.Sunday))
+                return false;
+
+            TimeSpan from, to;
+            if (!ReminderSchedule.TryParseTimeOfDay(s.ScheduleFrom, out from)) return false;
+            if (!ReminderSchedule.TryParseTimeOfDay(s.ScheduleTo, out to)) return false;
+            if (from == to) return false;
+
+            TimeSpan t = now.TimeOfDay;
+            if (from < to) return t >= from && t < to;
+            return t >= from || t < to;   // 跨午夜，例如 22:00 - 06:00
         }
     }
 
