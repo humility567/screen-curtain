@@ -38,7 +38,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.13.1";
+        private const string AppVersion = "1.14.0";
 
         // 整点过了这么久还没弹，就不再补弹（睡眠唤醒、系统卡顿在 1 分钟内仍然照弹）
         private const double ReminderGraceSeconds = 60.0;
@@ -196,6 +196,17 @@ namespace ScreenCurtainTool
             b.FlatAppearance.BorderColor = BorderGray;
             b.BackColor = Color.FromArgb(252, 252, 252);
             b.ForeColor = TextDark;
+            b.Cursor = Cursors.Hand;
+        }
+
+        // 破坏性操作（恢复出厂）用浅红描边红字，和普通次要按钮区分开
+        private static void StyleDanger(Button b)
+        {
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderSize = 1;
+            b.FlatAppearance.BorderColor = Color.FromArgb(196, 78, 72);
+            b.BackColor = Color.FromArgb(252, 247, 247);
+            b.ForeColor = Color.FromArgb(160, 50, 45);
             b.Cursor = Cursors.Hand;
         }
 
@@ -546,17 +557,17 @@ namespace ScreenCurtainTool
             cardReminder.Controls.Add(cboReminderSeconds);
             tips.SetToolTip(cboReminderSeconds, "从出现到完全消失的总时长，整段时间用同一个速度淡出");
 
-            chkReminderShowSeconds = MakeCheck("显示秒", 16, 264, 110);
+            chkReminderShowSeconds = MakeCheck("显示秒", 16, 262, 110);
             cardReminder.Controls.Add(chkReminderShowSeconds);
             tips.SetToolTip(chkReminderShowSeconds, "提醒显示 HH:mm:ss，秒数会逐秒跳动；不勾只显示 HH:mm");
 
-            cardReminder.Controls.Add(SectionLabel("提醒外观", 16, 296));
+            cardReminder.Controls.Add(SectionLabel("提醒外观", 16, 294));
 
-            cardReminder.Controls.Add(FieldLabel("时间大小", 16, 316));
+            cardReminder.Controls.Add(FieldLabel("时间大小", 16, 314));
 
             lblReminderSizeValue = new Label();
             lblReminderSizeValue.Text = "100%";
-            lblReminderSizeValue.Location = new Point(292, 316);
+            lblReminderSizeValue.Location = new Point(292, 314);
             lblReminderSizeValue.Size = new Size(52, 20);
             lblReminderSizeValue.TextAlign = ContentAlignment.MiddleRight;
             lblReminderSizeValue.ForeColor = Color.FromArgb(70, 70, 70);
@@ -569,18 +580,18 @@ namespace ScreenCurtainTool
             tbReminderSize.TickStyle = TickStyle.None;
             tbReminderSize.SmallChange = 5;
             tbReminderSize.LargeChange = 10;
-            tbReminderSize.Location = new Point(84, 314);
+            tbReminderSize.Location = new Point(84, 312);
             tbReminderSize.Size = new Size(208, 38);
             tbReminderSize.ValueChanged += tbReminderSize_ValueChanged;
             cardReminder.Controls.Add(tbReminderSize);
             tips.SetToolTip(tbReminderSize, "整点提醒的字号：50% 到 200%，与左侧幕布时钟分别设置");
 
-            cardReminder.Controls.Add(FieldLabel("幕布浓度", 16, 360));
+            cardReminder.Controls.Add(FieldLabel("幕布浓度", 16, 358));
 
             lblReminderOpacityValue = new Label();
             lblReminderOpacityValue.Text = "88%";
-            lblReminderOpacityValue.Location = new Point(270, 360);
-            lblReminderOpacityValue.Size = new Size(60, 20);
+            lblReminderOpacityValue.Location = new Point(292, 358);
+            lblReminderOpacityValue.Size = new Size(52, 20);
             lblReminderOpacityValue.TextAlign = ContentAlignment.MiddleRight;
             lblReminderOpacityValue.ForeColor = Color.FromArgb(70, 70, 70);
             lblReminderOpacityValue.BackColor = Color.Transparent;
@@ -592,13 +603,13 @@ namespace ScreenCurtainTool
             tbReminderOpacity.TickStyle = TickStyle.None;
             tbReminderOpacity.SmallChange = 5;
             tbReminderOpacity.LargeChange = 10;
-            tbReminderOpacity.Location = new Point(12, 378);
-            tbReminderOpacity.Size = new Size(336, 36);
+            tbReminderOpacity.Location = new Point(84, 356);
+            tbReminderOpacity.Size = new Size(208, 36);
             tbReminderOpacity.ValueChanged += tbReminderOpacity_ValueChanged;
             cardReminder.Controls.Add(tbReminderOpacity);
             tips.SetToolTip(tbReminderOpacity, "提醒幕布的浓度：10% 几乎透明，100% 完全不透；与左边屏幕幕布的透明度各管各的");
 
-            cardReminder.Controls.Add(FieldLabel("提醒色", 16, 422));
+            cardReminder.Controls.Add(FieldLabel("提醒色", 16, 402));
 
             int rx = 16;
             for (int i = 0; i < Presets.Length; i++)
@@ -606,7 +617,7 @@ namespace ScreenCurtainTool
                 Color c = Presets[i];
                 Button b = new Button();
                 b.Size = new Size(26, 26);
-                b.Location = new Point(rx, 442);
+                b.Location = new Point(rx, 420);
                 b.FlatStyle = FlatStyle.Flat;
                 b.FlatAppearance.BorderSize = 1;
                 b.FlatAppearance.BorderColor = BorderGray;
@@ -623,7 +634,7 @@ namespace ScreenCurtainTool
 
             btnReminderCustom = new Button();
             btnReminderCustom.Text = "自定义";
-            btnReminderCustom.Location = new Point(262, 441);
+            btnReminderCustom.Location = new Point(262, 419);
             btnReminderCustom.Size = new Size(82, 28);
             btnReminderCustom.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
             btnReminderCustom.FlatStyle = FlatStyle.Flat;
@@ -638,25 +649,9 @@ namespace ScreenCurtainTool
             cardReminder.Controls.Add(btnReminderCustom);
             tips.SetToolTip(btnReminderCustom, "打开调色板，任意指定提醒幕布的颜色");
 
-            cardReminder.Controls.Add(FieldLabel("提示音", 16, 472));
-
-            chkChime = MakeCheck("提醒时放提示音", 80, 470, 150);
-            cardReminder.Controls.Add(chkChime);
-            tips.SetToolTip(chkChime, "提醒出现时放一下提示音；音色和音量在下面的「提醒声音」里调，默认关闭以免打扰");
-
-            Button btnChimeTest = new Button();
-            btnChimeTest.Text = "试听";
-            btnChimeTest.Location = new Point(258, 468);
-            btnChimeTest.Size = new Size(88, 28);
-            btnChimeTest.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
-            btnChimeTest.Click += btnChimeTest_Click;
-            StyleSecondary(btnChimeTest);
-            cardReminder.Controls.Add(btnChimeTest);
-            tips.SetToolTip(btnChimeTest, "按当前音色和音量放一遍，不用等到整点");
-
             btnReminderPreview = new Button();
             btnReminderPreview.Text = "预览提醒效果";
-            btnReminderPreview.Location = new Point(16, 510);
+            btnReminderPreview.Location = new Point(16, 464);
             btnReminderPreview.Size = new Size(330, 34);
             btnReminderPreview.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             btnReminderPreview.Click += btnReminderPreview_Click;
@@ -665,12 +660,12 @@ namespace ScreenCurtainTool
             tips.SetToolTip(btnReminderPreview, "立刻演示一次提醒效果，方便调颜色、字号和时长");
 
             // 番茄钟：不定死“整点”，只想要“25 分钟后提醒我一下”时用它
-            cardReminder.Controls.Add(SectionLabel("倒计时提醒", 16, 560));
+            cardReminder.Controls.Add(SectionLabel("倒计时提醒", 16, 516));
 
             cboCountdown = new ComboBox();
             cboCountdown.DropDownStyle = ComboBoxStyle.DropDownList;
             cboCountdown.FlatStyle = FlatStyle.Standard;
-            cboCountdown.Location = new Point(16, 582);
+            cboCountdown.Location = new Point(16, 538);
             cboCountdown.Size = new Size(158, 28);
             cboCountdown.DropDown += Combo_DropDown;
             cboCountdown.DropDownClosed += Combo_DropDownClosed;
@@ -679,7 +674,7 @@ namespace ScreenCurtainTool
 
             btnCountdown = new Button();
             btnCountdown.Text = "开始倒计时";
-            btnCountdown.Location = new Point(188, 582);
+            btnCountdown.Location = new Point(188, 538);
             btnCountdown.Size = new Size(158, 28);
             btnCountdown.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             btnCountdown.Click += btnCountdown_Click;
@@ -689,25 +684,39 @@ namespace ScreenCurtainTool
 
             lblCountdown = new Label();
             lblCountdown.Text = "未开始";
-            lblCountdown.Location = new Point(16, 616);
+            lblCountdown.Location = new Point(16, 572);
             lblCountdown.Size = new Size(330, 20);
             lblCountdown.ForeColor = TextGray;
             lblCountdown.BackColor = Color.Transparent;
             lblCountdown.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
             cardReminder.Controls.Add(lblCountdown);
 
-            // ---- 提醒声音：音量和音色（音色是合成好的几段，不依赖外部音频文件） ----
-            cardReminder.Controls.Add(SectionLabel("提醒声音", 16, 654));
+            // ---- 提醒声音：开关、试听、音量和音色（音色是合成好的几段，不依赖外部音频文件） ----
+            cardReminder.Controls.Add(SectionLabel("提醒声音", 16, 612));
 
-            cardReminder.Controls.Add(FieldLabel("音量", 16, 674));
+            chkChime = MakeCheck("提醒时放提示音", 16, 634, 180);
+            cardReminder.Controls.Add(chkChime);
+            tips.SetToolTip(chkChime, "提醒出现时放一下提示音；音色和音量在下面调，默认关闭以免打扰");
+
+            Button btnChimeTest = new Button();
+            btnChimeTest.Text = "试听";
+            btnChimeTest.Location = new Point(258, 632);
+            btnChimeTest.Size = new Size(88, 28);
+            btnChimeTest.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
+            btnChimeTest.Click += btnChimeTest_Click;
+            StyleSecondary(btnChimeTest);
+            cardReminder.Controls.Add(btnChimeTest);
+            tips.SetToolTip(btnChimeTest, "按当前音色和音量放一遍，不用等到整点");
+
+            cardReminder.Controls.Add(FieldLabel("音量", 16, 676));
             tbVolume = new TrackBar();
             tbVolume.Minimum = 0;
             tbVolume.Maximum = 100;
             tbVolume.TickFrequency = 25;
             tbVolume.SmallChange = 5;
             tbVolume.LargeChange = 10;
-            tbVolume.Location = new Point(80, 670);
-            tbVolume.Size = new Size(176, 34);
+            tbVolume.Location = new Point(84, 672);
+            tbVolume.Size = new Size(208, 34);
             tbVolume.ValueChanged += tbVolume_ValueChanged;
             tbVolume.MouseUp += tbVolume_MouseUp;
             cardReminder.Controls.Add(tbVolume);
@@ -715,19 +724,19 @@ namespace ScreenCurtainTool
 
             lblVolumeValue = new Label();
             lblVolumeValue.Text = "70%";
-            lblVolumeValue.Location = new Point(262, 674);
-            lblVolumeValue.Size = new Size(82, 20);
+            lblVolumeValue.Location = new Point(292, 676);
+            lblVolumeValue.Size = new Size(52, 20);
             lblVolumeValue.ForeColor = TextGray;
             lblVolumeValue.BackColor = Color.Transparent;
             cardReminder.Controls.Add(lblVolumeValue);
 
-            cardReminder.Controls.Add(FieldLabel("音色", 16, 720));
+            cardReminder.Controls.Add(FieldLabel("音色", 16, 722));
             for (int si = 0; si < 3; si++)
             {
                 Button sb = new Button();
                 sb.Text = ChimeStyleNames[si];
                 sb.Tag = si;
-                sb.Location = new Point(80 + si * 82, 716);
+                sb.Location = new Point(84 + si * 82, 718);
                 sb.Size = new Size(76, 28);
                 sb.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
                 sb.Cursor = Cursors.Hand;
@@ -737,22 +746,21 @@ namespace ScreenCurtainTool
                 tips.SetToolTip(sb, "换了音色可以点上面的「试听」听一下");
             }
 
-            // ---- 恢复出厂设置：清空全部自定义，回到初始状态 ----
-            btnReset = new Button();
-            btnReset.Text = "恢复出厂设置";
-            btnReset.Location = new Point(16, 784);
-            btnReset.Size = new Size(330, 30);
-            btnReset.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
-            btnReset.Click += btnReset_Click;
-            StyleSecondary(btnReset);
-            cardReminder.Controls.Add(btnReset);
-            tips.SetToolTip(btnReset, "清空当前颜色、浓度、屏幕、时钟、提醒、时段、快捷键等全部自定义项，回到初始状态");
-
-            // ================= 底部：程序级操作 =================
-            chkAutoStart = MakeCheck("开机自动启动（关闭窗口后在托盘运行）", 12, 850, 340);
+            // ================= 底部：程序级操作（全局，不属于幕布或提醒任一模块） =================
+            chkAutoStart = MakeCheck("开机自动启动（关闭窗口后在托盘运行）", 12, 850, 300);
             chkAutoStart.CheckedChanged += chkAutoStart_CheckedChanged;
             Controls.Add(chkAutoStart);
             tips.SetToolTip(chkAutoStart, "写入当前用户启动项；开机自动启动，关闭设置窗口后在托盘待命，不弹设置面板");
+
+            btnReset = new Button();
+            btnReset.Text = "恢复出厂设置";
+            btnReset.Location = new Point(328, 848);
+            btnReset.Size = new Size(420, 30);
+            btnReset.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+            btnReset.Click += btnReset_Click;
+            StyleDanger(btnReset);
+            Controls.Add(btnReset);
+            tips.SetToolTip(btnReset, "全局复位：清空幕布和提醒两边的颜色、浓度、屏幕、时钟、时段、快捷键等全部自定义项，回到初始状态");
 
             lblHotkey = new Label();
             lblHotkey.Text = "快捷键：Ctrl+Alt+B 幕布  ·  Ctrl+Alt+P 面板  ·  Ctrl+Alt+Q 退出";
@@ -810,7 +818,8 @@ namespace ScreenCurtainTool
             cboReminderSeconds.TabIndex = 11;
             btnReminderPreview.TabIndex = 13;
             chkAutoStart.TabIndex = 14;
-            posPad.TabIndex = 15;
+            btnReset.TabIndex = 15;
+            posPad.TabIndex = 16;
 
             // 两张卡片的首行开关统一字重，避免 DPI 缩放后一边粗一边细
             chkCurtainOn.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold, GraphicsUnit.Point);
@@ -2349,7 +2358,7 @@ namespace ScreenCurtainTool
         private void btnReset_Click(object sender, EventArgs e)
         {
             DialogResult r = MessageBox.Show(this,
-                "恢复出厂设置将清空当前的颜色、浓度、显示屏幕、时钟、提醒、时段、快捷键等全部自定义项，回到初始状态。\n\n是否继续？",
+                "这是全局复位：幕布和提醒两边的颜色、浓度、屏幕、时钟、时段、快捷键等全部自定义项都会被清空，回到初始状态。\n\n是否继续？",
                 "恢复出厂设置", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
             if (r != DialogResult.Yes) return;
 
