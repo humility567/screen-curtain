@@ -38,7 +38,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.13.0";
+        private const string AppVersion = "1.13.1";
 
         // 整点过了这么久还没弹，就不再补弹（睡眠唤醒、系统卡顿在 1 分钟内仍然照弹）
         private const double ReminderGraceSeconds = 60.0;
@@ -127,6 +127,7 @@ namespace ScreenCurtainTool
         private bool saveErrorWarned;
         private readonly List<CurtainForm> fadingOut = new List<CurtainForm>();   // 正在淡出、走完再释放的幕布
         private Button btnReset;
+        private Button[] presetButtons = new Button[CurtainPresets.All.Length]; // 面板上的快速预设分段按钮
 
         public ControlPanel() : this(false)
         {
@@ -235,19 +236,28 @@ namespace ScreenCurtainTool
 
             preview = new CurtainPreview(settings);
             preview.Location = new Point(16, 76);
-            preview.Size = new Size(330, 150);
+            preview.Size = new Size(330, 112);
             preview.PositionPicked += delegate { OnPreviewPicked(); };
             cardCurtain.Controls.Add(preview);
             tips.SetToolTip(preview, "点击预览图中任意位置，即可把时钟摆到那块区域");
 
-            Label caption = new Label();
-            caption.Text = "点击预览图，把时钟摆到对应位置";
-            caption.Location = new Point(16, 232);
-            caption.AutoSize = true;
-            caption.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
-            caption.ForeColor = TextGray;
-            caption.BackColor = Color.Transparent;
-            cardCurtain.Controls.Add(caption);
+            // ---- 快速预设：连颜色带浓度一键切换（与托盘右键菜单同一套） ----
+            cardCurtain.Controls.Add(FieldLabel("快速预设", 16, 196));
+            for (int pi = 0; pi < CurtainPresets.All.Length; pi++)
+            {
+                CurtainPreset preset = CurtainPresets.All[pi];
+                Button pb = new Button();
+                pb.Text = preset.ShortName;
+                pb.Tag = preset;
+                pb.Location = new Point(16 + pi * 84, 216);
+                pb.Size = new Size(78, 28);
+                pb.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
+                pb.Cursor = Cursors.Hand;
+                pb.Click += presetBtn_Click;
+                cardCurtain.Controls.Add(pb);
+                presetButtons[pi] = pb;
+                tips.SetToolTip(pb, preset.Name + "：一键换颜色和浓度，清掉分屏单独设的覆盖");
+            }
 
             // ---- 颜色 ----
             cardCurtain.Controls.Add(SectionLabel("幕布颜色", 16, 258));
@@ -905,6 +915,7 @@ namespace ScreenCurtainTool
 
             RebuildScreenList();
             UpdateSwatchSelection();
+            UpdatePresetUi();
             UpdateEnabledStates();
             UpdateReminderStatus();
             preview.Invalidate();
@@ -969,6 +980,7 @@ namespace ScreenCurtainTool
                 lblTransparencyValue.Text = tbTransparency.Value + "%";
             }
             finally { suppressTransparencyEvent = false; }
+            UpdatePresetUi();
         }
 
         private void UpdateSwatchSelection()
@@ -988,6 +1000,37 @@ namespace ScreenCurtainTool
                 btnCustom.FlatAppearance.BorderSize = customSelected ? 3 : 1;
                 btnCustom.FlatAppearance.BorderColor = customSelected ? Accent : BorderGray;
             }
+            UpdatePresetUi();
+        }
+
+        /// <summary>面板预设按钮：当前外观正好命中某套预设时高亮，用户手动改过则都不亮</summary>
+        private void UpdatePresetUi()
+        {
+            for (int i = 0; i < presetButtons.Length; i++)
+            {
+                Button b = presetButtons[i];
+                if (b == null) continue;
+                CurtainPreset p = (CurtainPreset)b.Tag;
+                bool on = settings.PerScreenColors.Count == 0
+                    && settings.PerScreenTransparency.Count == 0
+                    && settings.CurtainColor.ToArgb() == p.Color.ToArgb()
+                    && settings.Transparency == p.Transparency;
+                b.FlatStyle = FlatStyle.Flat;
+                b.FlatAppearance.BorderSize = on ? 2 : 1;
+                b.FlatAppearance.BorderColor = on ? Accent : BorderGray;
+                b.BackColor = on ? Color.FromArgb(232, 241, 251) : Color.FromArgb(252, 252, 252);
+                b.ForeColor = on ? Accent : TextDark;
+            }
+        }
+
+        private void presetBtn_Click(object sender, EventArgs e)
+        {
+            if (!ready) return;
+            Button b = sender as Button;
+            if (b == null) return;
+            CurtainPreset p = b.Tag as CurtainPreset;
+            ApplyPreset(p);
+            UpdatePresetUi();
         }
 
         private void UpdateEnabledStates()
@@ -2212,6 +2255,7 @@ namespace ScreenCurtainTool
             if (preset == null) return;
             CurtainPresets.Apply(settings, preset);
             UpdateSwatchSelection();
+            UpdatePresetUi();
             UpdateTransparencyUi();
             preview.Invalidate();
             if (curtains.Count > 0)

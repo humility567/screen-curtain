@@ -452,6 +452,13 @@ namespace ScreenCurtainTool
                 "预设：选「极淡」后浓度 10%、纯黑");
             check(ps2.PerScreenColors.Count == 0 && ps2.PerScreenTransparency.Count == 0,
                 "预设：应用后清掉分屏单独配色/浓度（否则副屏还是旧的）");
+            check(CurtainPresets.All.Length == 4, "预设：内置四套方案");
+            bool shortNamesOk = true;
+            for (int pi = 0; pi < CurtainPresets.All.Length; pi++)
+            {
+                if (string.IsNullOrEmpty(CurtainPresets.All[pi].ShortName)) shortNamesOk = false;
+            }
+            check(shortNamesOk, "预设：每套都有面板按钮用的短名");
 
             // 14) 面板位置记忆
             CurtainSettings pb = new CurtainSettings();

@@ -17,9 +17,9 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("电脑幕布")]
 [assembly: System.Reflection.AssemblyDescription("遮屏幕布 + 整点提醒")]
 [assembly: System.Reflection.AssemblyProduct("电脑幕布")]
-[assembly: System.Reflection.AssemblyVersion("1.13.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.13.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.13.0")]
+[assembly: System.Reflection.AssemblyVersion("1.13.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.13.1.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.13.1")]
 [assembly: System.Reflection.AssemblyCopyright("MIT License")]
 
 namespace ScreenCurtainTool
@@ -1360,13 +1360,15 @@ namespace ScreenCurtainTool
     internal class CurtainPreset
     {
         public string Name;
+        public string ShortName;
         public Color Color;
         public int Transparency;
         public bool ShowClock;
 
-        public CurtainPreset(string name, Color color, int transparency, bool showClock)
+        public CurtainPreset(string name, string shortName, Color color, int transparency, bool showClock)
         {
             Name = name;
+            ShortName = shortName;
             Color = color;
             Transparency = transparency;
             ShowClock = showClock;
@@ -1377,10 +1379,10 @@ namespace ScreenCurtainTool
     {
         public static readonly CurtainPreset[] All = new CurtainPreset[]
         {
-            new CurtainPreset("护眼（深灰 35%）", Color.FromArgb(0x1E, 0x1E, 0x1E), 35, true),
-            new CurtainPreset("专注（纯黑 95%）", Color.Black, 95, true),
-            new CurtainPreset("极淡（纯黑 10%）", Color.Black, 10, true),
-            new CurtainPreset("深蓝（30%）", Color.FromArgb(0x0B, 0x25, 0x45), 30, true)
+            new CurtainPreset("护眼（深灰 35%）", "护眼", Color.FromArgb(0x1E, 0x1E, 0x1E), 35, true),
+            new CurtainPreset("专注（纯黑 95%）", "专注", Color.Black, 95, true),
+            new CurtainPreset("极淡（纯黑 10%）", "极淡", Color.Black, 10, true),
+            new CurtainPreset("深蓝（30%）", "深蓝", Color.FromArgb(0x0B, 0x25, 0x45), 30, true)
         };
 
         /// <summary>
