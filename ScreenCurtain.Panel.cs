@@ -38,7 +38,7 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.12.0";
+        private const string AppVersion = "1.12.1";
 
         // 整点过了这么久还没弹，就不再补弹（睡眠唤醒、系统卡顿在 1 分钟内仍然照弹）
         private const double ReminderGraceSeconds = 60.0;
@@ -94,7 +94,8 @@ namespace ScreenCurtainTool
         private CheckBox chkDate;                           // 幕布时钟带日期
         private TrackBar tbVolume;                          // 提示音音量
         private Label lblVolumeValue;
-        private ComboBox cboChimeStyle;                     // 提示音音色
+        private Button[] chimeStyleButtons = new Button[3]; // 提示音音色（分段按钮，避开下拉框文字裁切）
+        private static readonly string[] ChimeStyleNames = new string[] { "钢琴三音", "单音叮", "双音叮咚" };
         private CheckBox chkSchedule;                       // 按时段自动铺幕布
         private ComboBox cboScheduleFrom;
         private ComboBox cboScheduleTo;
@@ -329,14 +330,14 @@ namespace ScreenCurtainTool
             lineCurtain.Size = new Size(330, 1);
             cardCurtain.Controls.Add(lineCurtain);
 
-            cardCurtain.Controls.Add(SectionLabel("幕布时钟", 16, 444));
+            cardCurtain.Controls.Add(SectionLabel("幕布时钟", 16, 442));
 
-            chkClock = MakeCheck("时间", 16, 464, 74);
-            chkSeconds = MakeCheck("秒", 100, 464, 58);
-            chkHour12 = MakeCheck("12 小时制", 168, 464, 106);
-            chkDate = MakeCheck("日期", 282, 464, 64);
-            chkHint = MakeCheck("快捷键提示", 16, 492, 140);
-            chkClickThrough = MakeCheck("鼠标穿透（不挡操作）", 168, 492, 178);
+            chkClock = MakeCheck("时间", 16, 462, 70);
+            chkSeconds = MakeCheck("秒", 92, 462, 52);
+            chkHour12 = MakeCheck("12 小时制", 152, 462, 104);
+            chkDate = MakeCheck("日期", 264, 462, 64);
+            chkHint = MakeCheck("快捷键提示", 16, 490, 140);
+            chkClickThrough = MakeCheck("鼠标穿透（不挡操作）", 168, 490, 178);
 
             cardCurtain.Controls.Add(chkClock);
             cardCurtain.Controls.Add(chkSeconds);
@@ -348,13 +349,13 @@ namespace ScreenCurtainTool
             tips.SetToolTip(chkHour12, "勾上显示「下午 3:24」这种 12 小时制，不勾是 24 小时制");
             tips.SetToolTip(chkDate, "在时间下面再显示一行日期（12月17日 周四）");
 
-            Label lblClockSize = FieldLabel("时间大小", 16, 546);
+            Label lblClockSize = FieldLabel("时间大小", 16, 526);
             cardCurtain.Controls.Add(lblClockSize);
 
             lblClockSizeValue = new Label();
             lblClockSizeValue.Text = "100%";
-            lblClockSizeValue.Location = new Point(292, 554);
-            lblClockSizeValue.Size = new Size(52, 20);
+            lblClockSizeValue.Location = new Point(224, 528);
+            lblClockSizeValue.Size = new Size(50, 20);
             lblClockSizeValue.TextAlign = ContentAlignment.MiddleRight;
             lblClockSizeValue.ForeColor = TextDark;
             lblClockSizeValue.BackColor = Color.Transparent;
@@ -366,17 +367,17 @@ namespace ScreenCurtainTool
             tbClockSize.TickStyle = TickStyle.None;
             tbClockSize.SmallChange = 5;
             tbClockSize.LargeChange = 10;
-            tbClockSize.Location = new Point(84, 544);
-            tbClockSize.Size = new Size(208, 38);
+            tbClockSize.Location = new Point(84, 524);
+            tbClockSize.Size = new Size(132, 38);
             tbClockSize.ValueChanged += tbClockSize_ValueChanged;
             cardCurtain.Controls.Add(tbClockSize);
 
-            cardCurtain.Controls.Add(FieldLabel("自动撤幕", 16, 596));
+            cardCurtain.Controls.Add(FieldLabel("自动撤幕", 16, 600));
 
             cboAutoHide = new ComboBox();
             cboAutoHide.DropDownStyle = ComboBoxStyle.DropDownList;
             cboAutoHide.FlatStyle = FlatStyle.Standard;
-            cboAutoHide.Location = new Point(16, 616);
+            cboAutoHide.Location = new Point(16, 620);
             cboAutoHide.Size = new Size(330, 28);
             cboAutoHide.SelectedIndexChanged += cboAutoHide_SelectedIndexChanged;
             cboAutoHide.DropDown += Combo_DropDown;
@@ -387,15 +388,17 @@ namespace ScreenCurtainTool
             tips.SetToolTip(lblClockSize, "幕布时钟的字号：50% 到 200%，与整点提醒分别设置");
 
             // ---- 按时段自动：到点自己盖上，过了结束时刻自己撤掉 ----
-            chkSchedule = MakeCheck("按时段自动铺幕布", 16, 640, 220);
-            chkWeekdays = MakeCheck("仅工作日", 244, 640, 106);
+            chkSchedule = MakeCheck("按时段自动铺幕布", 16, 648, 220);
+            chkWeekdays = MakeCheck("仅工作日", 244, 648, 106);
             cardCurtain.Controls.Add(chkSchedule);
             cardCurtain.Controls.Add(chkWeekdays);
             tips.SetToolTip(chkSchedule, "勾上后，每天到这个时间段自动盖上幕布、结束时刻自动撤掉；跨午夜（如 22:00-06:00）也支持");
             tips.SetToolTip(chkWeekdays, "只在周一到周五生效，周末不自动铺");
 
-            cboScheduleFrom = MakeScheduleCombo(16, 668);
-            cboScheduleTo = MakeScheduleCombo(164, 668);
+            cboScheduleFrom = MakeScheduleCombo(16, 672);
+            cboScheduleFrom.Size = new Size(116, 28);
+            cboScheduleTo = MakeScheduleCombo(156, 672);
+            cboScheduleTo.Size = new Size(116, 28);
             cboScheduleFrom.SelectedIndexChanged += scheduleTime_Changed;
             cboScheduleTo.SelectedIndexChanged += scheduleTime_Changed;
             cardCurtain.Controls.Add(cboScheduleFrom);
@@ -405,32 +408,23 @@ namespace ScreenCurtainTool
 
             Label lblScheduleDash = new Label();
             lblScheduleDash.Text = "—";
-            lblScheduleDash.Location = new Point(142, 673);
+            lblScheduleDash.Location = new Point(138, 677);
             lblScheduleDash.AutoSize = true;
             lblScheduleDash.ForeColor = TextGray;
             lblScheduleDash.BackColor = Color.Transparent;
             cardCurtain.Controls.Add(lblScheduleDash);
 
-            Label lblScheduleHint = new Label();
-            lblScheduleHint.Text = "自动盖 / 撤";
-            lblScheduleHint.Location = new Point(292, 673);
-            lblScheduleHint.AutoSize = true;
-            lblScheduleHint.ForeColor = TextGray;
-            lblScheduleHint.BackColor = Color.Transparent;
-            lblScheduleHint.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
-            cardCurtain.Controls.Add(lblScheduleHint);
-
             // ---- 区域幕布：只盖屏幕的一块，不动的地方照常看得见 ----
-            cardCurtain.Controls.Add(FieldLabel("幕布区域", 16, 712));
+            cardCurtain.Controls.Add(FieldLabel("幕布区域", 16, 716));
 
-            chkArea = MakeCheck("只盖框选范围（不全屏）", 16, 734, 300);
+            chkArea = MakeCheck("只盖框选范围（不全屏）", 16, 738, 300);
             chkArea.CheckedChanged += chkArea_CheckedChanged;
             cardCurtain.Controls.Add(chkArea);
             tips.SetToolTip(chkArea, "勾上后幕布只盖住框选的那块区域，其余部分照常可见；第一次勾会自动弹出框选");
 
             btnArea = new Button();
             btnArea.Text = "框选范围…";
-            btnArea.Location = new Point(16, 760);
+            btnArea.Location = new Point(16, 764);
             btnArea.Size = new Size(140, 30);
             btnArea.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             btnArea.Click += btnArea_Click;
@@ -440,7 +434,7 @@ namespace ScreenCurtainTool
 
             lblAreaInfo = new Label();
             lblAreaInfo.Text = "当前：整屏";
-            lblAreaInfo.Location = new Point(164, 766);
+            lblAreaInfo.Location = new Point(164, 770);
             lblAreaInfo.Size = new Size(190, 20);
             lblAreaInfo.ForeColor = TextGray;
             lblAreaInfo.BackColor = Color.Transparent;
@@ -454,8 +448,8 @@ namespace ScreenCurtainTool
 
             posPad = new PositionPad();
             posPad.Caption = "时钟位置";
-            posPad.Location = new Point(246, 444);
-            posPad.Size = new Size(84, 100);
+            posPad.Location = new Point(286, 516);
+            posPad.Size = new Size(60, 78);
             posPad.SelectedChanged += delegate { OnPadChanged(); };
             cardCurtain.Controls.Add(posPad);
             tips.SetToolTip(posPad, "九宫格：把时钟摆到左上 … 右下任意位置");
@@ -632,9 +626,9 @@ namespace ScreenCurtainTool
             cardReminder.Controls.Add(btnReminderCustom);
             tips.SetToolTip(btnReminderCustom, "打开调色板，任意指定提醒幕布的颜色");
 
-            cardReminder.Controls.Add(FieldLabel("提示音", 16, 476));
+            cardReminder.Controls.Add(FieldLabel("提示音", 16, 472));
 
-            chkChime = MakeCheck("提醒时放提示音", 76, 470, 176);
+            chkChime = MakeCheck("提醒时放提示音", 80, 470, 150);
             cardReminder.Controls.Add(chkChime);
             tips.SetToolTip(chkChime, "提醒出现时放一下提示音；音色和音量在下面的「提醒声音」里调，默认关闭以免打扰");
 
@@ -650,7 +644,7 @@ namespace ScreenCurtainTool
 
             btnReminderPreview = new Button();
             btnReminderPreview.Text = "预览提醒效果";
-            btnReminderPreview.Location = new Point(16, 506);
+            btnReminderPreview.Location = new Point(16, 510);
             btnReminderPreview.Size = new Size(330, 34);
             btnReminderPreview.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             btnReminderPreview.Click += btnReminderPreview_Click;
@@ -659,12 +653,12 @@ namespace ScreenCurtainTool
             tips.SetToolTip(btnReminderPreview, "立刻演示一次提醒效果，方便调颜色、字号和时长");
 
             // 番茄钟：不定死“整点”，只想要“25 分钟后提醒我一下”时用它
-            cardReminder.Controls.Add(SectionLabel("倒计时提醒", 16, 552));
+            cardReminder.Controls.Add(SectionLabel("倒计时提醒", 16, 560));
 
             cboCountdown = new ComboBox();
             cboCountdown.DropDownStyle = ComboBoxStyle.DropDownList;
             cboCountdown.FlatStyle = FlatStyle.Standard;
-            cboCountdown.Location = new Point(16, 574);
+            cboCountdown.Location = new Point(16, 582);
             cboCountdown.Size = new Size(158, 28);
             cboCountdown.DropDown += Combo_DropDown;
             cboCountdown.DropDownClosed += Combo_DropDownClosed;
@@ -673,7 +667,7 @@ namespace ScreenCurtainTool
 
             btnCountdown = new Button();
             btnCountdown.Text = "开始倒计时";
-            btnCountdown.Location = new Point(188, 574);
+            btnCountdown.Location = new Point(188, 582);
             btnCountdown.Size = new Size(158, 28);
             btnCountdown.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             btnCountdown.Click += btnCountdown_Click;
@@ -683,7 +677,7 @@ namespace ScreenCurtainTool
 
             lblCountdown = new Label();
             lblCountdown.Text = "未开始";
-            lblCountdown.Location = new Point(16, 608);
+            lblCountdown.Location = new Point(16, 616);
             lblCountdown.Size = new Size(330, 20);
             lblCountdown.ForeColor = TextGray;
             lblCountdown.BackColor = Color.Transparent;
@@ -691,16 +685,16 @@ namespace ScreenCurtainTool
             cardReminder.Controls.Add(lblCountdown);
 
             // ---- 提醒声音：音量和音色（音色是合成好的几段，不依赖外部音频文件） ----
-            cardReminder.Controls.Add(SectionLabel("提醒声音", 16, 646));
+            cardReminder.Controls.Add(SectionLabel("提醒声音", 16, 654));
 
-            cardReminder.Controls.Add(FieldLabel("音量", 16, 668));
+            cardReminder.Controls.Add(FieldLabel("音量", 16, 674));
             tbVolume = new TrackBar();
             tbVolume.Minimum = 0;
             tbVolume.Maximum = 100;
             tbVolume.TickFrequency = 25;
             tbVolume.SmallChange = 5;
             tbVolume.LargeChange = 10;
-            tbVolume.Location = new Point(76, 664);
+            tbVolume.Location = new Point(80, 670);
             tbVolume.Size = new Size(176, 34);
             tbVolume.ValueChanged += tbVolume_ValueChanged;
             tbVolume.MouseUp += tbVolume_MouseUp;
@@ -709,26 +703,27 @@ namespace ScreenCurtainTool
 
             lblVolumeValue = new Label();
             lblVolumeValue.Text = "70%";
-            lblVolumeValue.Location = new Point(258, 668);
-            lblVolumeValue.Size = new Size(88, 20);
+            lblVolumeValue.Location = new Point(262, 674);
+            lblVolumeValue.Size = new Size(82, 20);
             lblVolumeValue.ForeColor = TextGray;
             lblVolumeValue.BackColor = Color.Transparent;
             cardReminder.Controls.Add(lblVolumeValue);
 
-            cardReminder.Controls.Add(FieldLabel("音色", 16, 702));
-            cboChimeStyle = new ComboBox();
-            cboChimeStyle.DropDownStyle = ComboBoxStyle.DropDownList;
-            cboChimeStyle.FlatStyle = FlatStyle.Standard;
-            cboChimeStyle.Location = new Point(76, 698);
-            cboChimeStyle.Size = new Size(270, 28);
-            cboChimeStyle.DropDown += Combo_DropDown;
-            cboChimeStyle.DropDownClosed += Combo_DropDownClosed;
-            cboChimeStyle.SelectedIndexChanged += cboChimeStyle_SelectedIndexChanged;
-            cboChimeStyle.Items.Add("钢琴三音");
-            cboChimeStyle.Items.Add("单音叮");
-            cboChimeStyle.Items.Add("双音叮咚");
-            cardReminder.Controls.Add(cboChimeStyle);
-            tips.SetToolTip(cboChimeStyle, "换了音色可以点上面的「试听」听一下");
+            cardReminder.Controls.Add(FieldLabel("音色", 16, 720));
+            for (int si = 0; si < 3; si++)
+            {
+                Button sb = new Button();
+                sb.Text = ChimeStyleNames[si];
+                sb.Tag = si;
+                sb.Location = new Point(80 + si * 82, 716);
+                sb.Size = new Size(76, 28);
+                sb.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
+                sb.Cursor = Cursors.Hand;
+                sb.Click += chimeStyleBtn_Click;
+                cardReminder.Controls.Add(sb);
+                chimeStyleButtons[si] = sb;
+                tips.SetToolTip(sb, "换了音色可以点上面的「试听」听一下");
+            }
 
 
             // ================= 底部：程序级操作 =================
@@ -833,7 +828,7 @@ namespace ScreenCurtainTool
             lblVolumeValue.Text = vol + "%";
             int style = settings.ChimeStyle;
             if (style < 0 || style > 2) style = 0;
-            cboChimeStyle.SelectedIndex = style;
+            UpdateChimeStyleUi();
 
             tbClockSize.Value = Math.Max(tbClockSize.Minimum, Math.Min(tbClockSize.Maximum, settings.TimeScale));
             lblClockSizeValue.Text = tbClockSize.Value + "%";
@@ -1819,13 +1814,34 @@ namespace ScreenCurtainTool
             StoreNow();
         }
 
-        private void cboChimeStyle_SelectedIndexChanged(object sender, EventArgs e)
+        private void chimeStyleBtn_Click(object sender, EventArgs e)
         {
             if (!ready) return;
-            int i = cboChimeStyle.SelectedIndex;
+            Button b = sender as Button;
+            if (b == null) return;
+            int i = (int)b.Tag;
             if (i < 0 || i > 2) return;
             settings.ChimeStyle = i;
+            UpdateChimeStyleUi();
             SettingsStore.Save(settings);
+        }
+
+        /// <summary>音色分段按钮：选中的一套用强调色描边和浅底，其余走次级按钮样式</summary>
+        private void UpdateChimeStyleUi()
+        {
+            int current = settings.ChimeStyle;
+            Color onColor = Color.FromArgb(14, 124, 102);
+            for (int i = 0; i < chimeStyleButtons.Length; i++)
+            {
+                Button b = chimeStyleButtons[i];
+                if (b == null) continue;
+                bool on = i == current;
+                b.FlatStyle = FlatStyle.Flat;
+                b.FlatAppearance.BorderSize = on ? 2 : 1;
+                b.FlatAppearance.BorderColor = on ? onColor : BorderGray;
+                b.BackColor = on ? Color.FromArgb(232, 244, 241) : Color.FromArgb(252, 252, 252);
+                b.ForeColor = on ? onColor : TextDark;
+            }
         }
 
         private void btnChimeTest_Click(object sender, EventArgs e)

@@ -17,9 +17,9 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("电脑幕布")]
 [assembly: System.Reflection.AssemblyDescription("遮屏幕布 + 整点提醒")]
 [assembly: System.Reflection.AssemblyProduct("电脑幕布")]
-[assembly: System.Reflection.AssemblyVersion("1.12.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.12.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.12.0")]
+[assembly: System.Reflection.AssemblyVersion("1.12.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.12.1.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.12.1")]
 [assembly: System.Reflection.AssemblyCopyright("MIT License")]
 
 namespace ScreenCurtainTool
