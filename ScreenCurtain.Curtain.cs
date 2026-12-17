@@ -29,6 +29,18 @@ namespace ScreenCurtainTool
         private Font clockFont;
         private float clockFontSize;
 
+        // 铺/撤的淡入淡出：按 16ms 一帧把图层 alpha 从 0 插值到目标值（反之亦然）
+        private Timer fadeTimer;
+        private int currentAlpha;
+        private int fadeStartAlpha;
+        private int fadeTargetAlpha;
+        private DateTime fadeStartedAt;
+        private Action fadeDone;
+        private bool fadeRunning;
+        private const int FadeFrameMs = 16;
+        private const int FadeInMs = 240;
+        private const int FadeOutMs = 180;
+
         /// <summary>鼠标穿透关闭时，右键幕布发出求救：请面板撤掉所有幕布</summary>
         public event EventHandler RescueRequested;
 
@@ -180,20 +192,92 @@ namespace ScreenCurtainTool
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            ApplyAlpha();
+            // 先压到全透明，避免 Show 的第一帧闪满色；随后由 FadeIn()  ramp 到目标浓度
+            SetLayeredAlpha(0);
             // 截图/录屏里不出现幕布，看到的是幕布下面的真实内容
             try { Native.SetWindowDisplayAffinity(Handle, Native.WDA_EXCLUDEFROMCAPTURE); } catch { }
         }
 
-        public void ApplyAlpha()
+        /// <summary>这块屏按当前设置该有的目标 alpha（1-255）</summary>
+        private int ComputeTargetAlpha()
         {
             // 透明度也按这块屏取：多屏各自一套颜色 / 透明度后，一块屏改浓度不会带上另一块
             int t = settings.TransparencyForScreen(deviceName);
             if (t < 0) t = 0;
             if (t > 95) t = 95;
-            byte alpha = (byte)Math.Round(255.0 * (100 - t) / 100.0);
+            int alpha = (int)Math.Round(255.0 * (100 - t) / 100.0);
             if (alpha < 1) alpha = 1;
-            Native.SetLayeredWindowAttributes(Handle, 0, alpha, Native.LWA_ALPHA);
+            return alpha;
+        }
+
+        private void SetLayeredAlpha(int alpha)
+        {
+            if (alpha < 0) alpha = 0;
+            if (alpha > 255) alpha = 255;
+            currentAlpha = alpha;
+            if (IsHandleCreated) Native.SetLayeredWindowAttributes(Handle, 0, (byte)alpha, Native.LWA_ALPHA);
+        }
+
+        public void ApplyAlpha()
+        {
+            StopFade();
+            SetLayeredAlpha(ComputeTargetAlpha());
+        }
+
+        /// <summary>淡入：从全透明 ramp 到当前浓度（约 240ms）</summary>
+        public void FadeIn()
+        {
+            if (!IsHandleCreated) { ApplyAlpha(); return; }
+            StartFade(0, ComputeTargetAlpha(), FadeInMs, null);
+        }
+
+        /// <summary>淡出：从当前 alpha ramp 到全透明（约 180ms），走完后回调释放窗口</summary>
+        public void FadeOut(Action onDone)
+        {
+            if (!IsHandleCreated) { if (onDone != null) onDone(); return; }
+            StartFade(currentAlpha, 0, FadeOutMs, onDone);
+        }
+
+        private void StartFade(int from, int to, int durationMs, Action done)
+        {
+            fadeStartAlpha = from;
+            fadeTargetAlpha = to;
+            fadeDone = done;
+            fadeStartedAt = DateTime.Now;
+            if (fadeTimer == null)
+            {
+                fadeTimer = new Timer();
+                fadeTimer.Interval = FadeFrameMs;
+                fadeTimer.Tick += fadeTimer_Tick;
+            }
+            fadeRunning = true;
+            SetLayeredAlpha(from);
+            fadeTimer.Start();
+        }
+
+        private void StopFade()
+        {
+            fadeRunning = false;
+            fadeDone = null;
+            if (fadeTimer != null) fadeTimer.Stop();
+        }
+
+        private void fadeTimer_Tick(object sender, EventArgs e)
+        {
+            if (!fadeRunning) return;
+            double p = (DateTime.Now - fadeStartedAt).TotalMilliseconds / (fadeTargetAlpha == 0 ? FadeOutMs : FadeInMs);
+            if (p >= 1.0)
+            {
+                fadeRunning = false;
+                fadeTimer.Stop();
+                SetLayeredAlpha(fadeTargetAlpha);
+                Action done = fadeDone;
+                fadeDone = null;
+                if (done != null) done();
+                return;
+            }
+            int a = (int)Math.Round(fadeStartAlpha + (fadeTargetAlpha - fadeStartAlpha) * p);
+            SetLayeredAlpha(a);
         }
 
         public void ApplyColor()
@@ -295,6 +379,7 @@ namespace ScreenCurtainTool
             if (disposing)
             {
                 if (clockTimer != null) clockTimer.Dispose();
+                if (fadeTimer != null) fadeTimer.Dispose();
                 if (clockFont != null) clockFont.Dispose();
                 if (bgBrush != null) bgBrush.Dispose();
             }

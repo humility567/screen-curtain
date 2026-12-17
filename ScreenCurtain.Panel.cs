@@ -38,13 +38,13 @@ namespace ScreenCurtainTool
             Color.FromArgb(240, 232, 214)
         };
 
-        private const string AppVersion = "1.12.1";
+        private const string AppVersion = "1.13.0";
 
         // 整点过了这么久还没弹，就不再补弹（睡眠唤醒、系统卡顿在 1 分钟内仍然照弹）
         private const double ReminderGraceSeconds = 60.0;
 
         private readonly CurtainSettings settings = new CurtainSettings();
-        private readonly List<CurtainForm> curtains = new List<CurtainForm>();
+        private List<CurtainForm> curtains = new List<CurtainForm>();
         private readonly List<Button> swatches = new List<Button>();
         private readonly List<Button> reminderSwatches = new List<Button>();
 
@@ -125,6 +125,8 @@ namespace ScreenCurtainTool
         private bool suppressScreenEvents;
         private bool suppressClickThroughPrompt;
         private bool saveErrorWarned;
+        private readonly List<CurtainForm> fadingOut = new List<CurtainForm>();   // 正在淡出、走完再释放的幕布
+        private Button btnReset;
 
         public ControlPanel() : this(false)
         {
@@ -725,6 +727,16 @@ namespace ScreenCurtainTool
                 tips.SetToolTip(sb, "换了音色可以点上面的「试听」听一下");
             }
 
+            // ---- 恢复出厂设置：清空全部自定义，回到初始状态 ----
+            btnReset = new Button();
+            btnReset.Text = "恢复出厂设置";
+            btnReset.Location = new Point(16, 784);
+            btnReset.Size = new Size(330, 30);
+            btnReset.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+            btnReset.Click += btnReset_Click;
+            StyleSecondary(btnReset);
+            cardReminder.Controls.Add(btnReset);
+            tips.SetToolTip(btnReset, "清空当前颜色、浓度、屏幕、时钟、提醒、时段、快捷键等全部自定义项，回到初始状态");
 
             // ================= 底部：程序级操作 =================
             chkAutoStart = MakeCheck("开机自动启动（关闭窗口后在托盘运行）", 12, 850, 340);
@@ -1476,6 +1488,7 @@ namespace ScreenCurtainTool
             }
             lblTransparencyValue.Text = value + "%";
             SyncAll();
+            UpdateTrayStatus();
         }
 
         private void tbTransparency_ValueChanged(object sender, EventArgs e)
@@ -2019,7 +2032,8 @@ namespace ScreenCurtainTool
 
         private void ShowCurtain()
         {
-            HideCurtainForms();
+            // 重建前先即时撤掉旧窗，避免旧窗淡出和新窗淡入叠在一起
+            HideCurtainForms(false);
 
             List<Screen> screens = SelectedScreens();
             for (int i = 0; i < screens.Count; i++)
@@ -2027,6 +2041,7 @@ namespace ScreenCurtainTool
                 CurtainForm f = new CurtainForm(screens[i], settings, settings.ColorForScreen(screens[i].DeviceName));
                 f.RescueRequested += CurtainForm_RescueRequested;
                 f.Show();
+                f.FadeIn();
                 curtains.Add(f);
             }
 
@@ -2052,26 +2067,54 @@ namespace ScreenCurtainTool
             }
             keepOnTopTimer.Start();
 
+            UpdateTrayStatus();
             SettingsStore.Save(settings);
         }
 
+        /// <summary>撤幕：默认走淡出动画；应急撤幕 / 退出 / 导入配置这种需要立刻看不见的路径传 false</summary>
         private void HideCurtainForms()
+        {
+            HideCurtainForms(true);
+        }
+
+        private void HideCurtainForms(bool fadeOut)
         {
             // 先屏蔽「显示幕布」的联动，再撤窗；避免关闭过程中又被勾回来。
             suppressCurtainCheck = true;
             try
             {
-                for (int i = 0; i < curtains.Count; i++)
+                if (!fadeOut)
                 {
-                    CurtainForm f = curtains[i];
-                    if (f == null) continue;
-                    // 应急撤幕要求“立刻看不见”：先同步隐藏，再做关闭/释放，
-                    // 不能只依赖 Close() 的消息队列处理。
-                    try { if (f.IsHandleCreated) Native.ShowWindow(f.Handle, Native.SW_HIDE); } catch { }
-                    try { f.Hide(); } catch { }
-                    try { f.Close(); f.Dispose(); } catch { }
+                    for (int i = 0; i < curtains.Count; i++)
+                    {
+                        CurtainForm f = curtains[i];
+                        if (f == null) continue;
+                        // 应急撤幕要求“立刻看不见”：先同步隐藏，再做关闭/释放，
+                        // 不能只依赖 Close() 的消息队列处理。
+                        try { if (f.IsHandleCreated) Native.ShowWindow(f.Handle, Native.SW_HIDE); } catch { }
+                        try { f.Hide(); } catch { }
+                        try { f.Close(); f.Dispose(); } catch { }
+                    }
+                    curtains.Clear();
                 }
-                curtains.Clear();
+                else
+                {
+                    // 淡出：先把幕布从主列表摘走（不再参与置顶校准/全屏让位），
+                    // 走完 180ms 动画的回调里再真正关闭释放
+                    List<CurtainForm> pending = curtains;
+                    curtains = new List<CurtainForm>();
+                    foreach (CurtainForm captured in pending)
+                    {
+                        if (captured == null) continue;
+                        fadingOut.Add(captured);
+                        captured.FadeOut(delegate
+                        {
+                            try { if (captured.IsHandleCreated) Native.ShowWindow(captured.Handle, Native.SW_HIDE); } catch { }
+                            try { captured.Close(); captured.Dispose(); } catch { }
+                            fadingOut.Remove(captured);
+                        });
+                    }
+                }
                 lastNeighbor.Clear();
                 autoHideAt = DateTime.MinValue;
                 if (keepOnTopTimer != null) keepOnTopTimer.Stop();
@@ -2087,6 +2130,7 @@ namespace ScreenCurtainTool
             // 否则时段还开着，下一秒定时器又会把幕布盖回来，用户会觉得双击根本没用。
             if (settings != null && settings.ScheduleOn)
                 scheduledOn = TimeBand.InBand(settings, DateTime.Now);
+            UpdateTrayStatus();
         }
 
         private void CurtainForm_RescueRequested(object sender, EventArgs e)
@@ -2108,7 +2152,7 @@ namespace ScreenCurtainTool
         {
             // 应急出口：右键幕布 -> 先把所有幕布撤掉，再恢复鼠标穿透并叫回设置面板。
             // 顺序不能反：以前先改穿透，某些情况下只看到穿透被重新打开，幕布却还留在屏幕上。
-            HideCurtainForms();
+            HideCurtainForms(false);
 
             settings.ClickThrough = true;
             suppressClickThroughPrompt = true;
@@ -2158,6 +2202,7 @@ namespace ScreenCurtainTool
             settings.Transparency = value;
             UpdateTransparencyUi();
             SyncAll();
+            UpdateTrayStatus();
             StoreNow();
         }
 
@@ -2177,6 +2222,7 @@ namespace ScreenCurtainTool
                 }
             }
             SyncAll();
+            UpdateTrayStatus();
             StoreNow();
             if (tray != null)
             {
@@ -2234,7 +2280,7 @@ namespace ScreenCurtainTool
                     lastReminderKey = "";
                     if (curtains.Count > 0)
                     {
-                        HideCurtainForms();
+                        HideCurtainForms(false);
                         ShowCurtain();
                     }
                     scheduledOn = false;
@@ -2253,6 +2299,35 @@ namespace ScreenCurtainTool
                 Program.LogOnce("配置:导入失败", ex);
                 MessageBox.Show(this, "导入失败：" + ex.Message, "导入配置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
+        }
+
+        /// <summary>一键回出厂：清掉颜色/浓度/提醒/时段/快捷键等全部自定义，再按默认值刷新界面与热键</summary>
+        private void btnReset_Click(object sender, EventArgs e)
+        {
+            DialogResult r = MessageBox.Show(this,
+                "恢复出厂设置将清空当前的颜色、浓度、显示屏幕、时钟、提醒、时段、快捷键等全部自定义项，回到初始状态。\n\n是否继续？",
+                "恢复出厂设置", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            if (r != DialogResult.Yes) return;
+
+            HideCurtainForms(false);
+
+            SettingsStore.ResetToDefaults(settings);
+            if (settings.ReminderColor.IsEmpty) settings.ReminderColor = settings.CurtainColor;
+            SettingsStore.Save(settings);
+
+            nextReminderAt = DateTime.MinValue;
+            lastReminderKey = "";
+            countdownAt = DateTime.MinValue;
+            scheduledOn = false;
+
+            LoadSettingsToUi();
+            ApplyHotkeys(false);
+            ApplyScheduleNow();
+            SyncAll();
+            UpdateTrayStatus();
+            StoreNow();
+
+            MessageBox.Show(this, "已恢复出厂设置。", "恢复出厂设置", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         /// <summary>便携模式开关：在 exe 旁边建/删 portable.txt，并把已有配置搬过去，不丢设置</summary>
@@ -2421,6 +2496,19 @@ namespace ScreenCurtainTool
                 }
             };
             tray.ContextMenuStrip = menu;
+            UpdateTrayStatus();
+        }
+
+        /// <summary>托盘提示按当前状态刷新：铺开/收起 + 透明度档位 + 切换热键</summary>
+        private void UpdateTrayStatus()
+        {
+            if (tray == null) return;
+            bool on = curtains.Count > 0;
+            string state = on ? "幕布已铺开 · 透明度 " + settings.Transparency + "%" : "幕布未铺开";
+            string hot = hotkeyToggle.IsEmpty ? "" : "（" + hotkeyToggle.ToText() + " 显示 / 隐藏）";
+            string text = "电脑幕布 v" + AppVersion + " · " + state + hot;
+            if (text.Length > 63) text = text.Substring(0, 63);   // NotifyIcon.Text 上限 63 字符
+            tray.Text = text;
         }
 
         /// <summary>把窗口自身渲染成一张干净 PNG：不带鼠标悬停、按下和焦点框</summary>
@@ -2471,6 +2559,38 @@ namespace ScreenCurtainTool
             }
         }
 
+        /// <summary>上次关闭面板时留下的位置和大小；没存过（PanelW=0）就仍居中打开</summary>
+        private void RestorePanelBounds()
+        {
+            if (settings.PanelW <= 0 || settings.PanelH <= 0) return;
+            Screen sc = Screen.FromControl(this);
+            if (sc == null) sc = Screen.PrimaryScreen;
+            if (sc == null) return;
+            Rectangle wa = sc.WorkingArea;
+
+            int x = settings.PanelX;
+            int y = settings.PanelY;
+            if (x < wa.Left) x = wa.Left;
+            if (y < wa.Top) y = wa.Top;
+            if (x + settings.PanelW > wa.Right) x = wa.Right - settings.PanelW;
+            if (y + settings.PanelH > wa.Bottom) y = wa.Bottom - settings.PanelH;
+            if (x < wa.Left) x = wa.Left;
+            if (y < wa.Top) y = wa.Top;
+
+            Location = new Point(x, y);
+            ClientSize = new Size(settings.PanelW, settings.PanelH);
+        }
+
+        /// <summary>把面板当前位置/大小记进设置，下次打开沿用；最小化时不记（避免存到屏幕外坐标）</summary>
+        private void StorePanelBounds()
+        {
+            if (WindowState == FormWindowState.Minimized) return;
+            settings.PanelX = Location.X;
+            settings.PanelY = Location.Y;
+            settings.PanelW = ClientSize.Width;
+            settings.PanelH = ClientSize.Height;
+        }
+
         // 显示器数量/分辨率变了以后，窗口可能留在已经拔掉的那块屏的坐标上（屏幕外看不见），
         // 这里检查面板是否还有足够大的部分落在某块屏上，没有就搬回主屏居中。
         private void EnsureOnScreen()
@@ -2511,6 +2631,7 @@ namespace ScreenCurtainTool
             // 关闭面板时强制恢复穿透，宁可幕布挡不住鼠标，也不能把电脑锁死。
             bool restoredClickThrough = RestoreClickThroughIfNeeded();
 
+            StorePanelBounds();
             FlushPendingSave();
             SettingsStore.Save(settings);
             Hide();
@@ -2551,6 +2672,7 @@ namespace ScreenCurtainTool
             SetupTray();
             Activated += delegate { RaisePanel(); };
             FitToWorkingArea();
+            RestorePanelBounds();
 
             // exe 可能被移动过：已开启自启时，按当前路径刷新一次启动项
             if (chkAutoStart.Checked) WriteAutoStart(true);
@@ -2675,8 +2797,7 @@ namespace ScreenCurtainTool
                 if (!hotkeyToggleOk || !hotkeyPanelOk || !hotkeyQuitOk)
                     lblHotkey.Text += "   ← 标「被占用」的点右边改键";
             }
-            if (tray != null && !hotkeyToggle.IsEmpty)
-                tray.Text = "电脑幕布 v" + AppVersion + "（" + hotkeyToggle.ToText() + " 显示 / 隐藏）";
+            UpdateTrayStatus();
         }
 
         /// <summary>区域幕布开关：第一次勾上就自动进框选，选完再真正盖上</summary>
@@ -2725,7 +2846,7 @@ namespace ScreenCurtainTool
             if (target == null) return false;
 
             bool wasOn = curtains.Count > 0;
-            if (wasOn) HideCurtainForms();   // 先撤幕布，否则框选界面下面什么都看不见
+            if (wasOn) HideCurtainForms(false);   // 先撤幕布，否则框选界面下面什么都看不见
             Hide();                          // 面板也让开
             bool ok = false;
             try
@@ -2862,9 +2983,10 @@ namespace ScreenCurtainTool
                 return;
             }
 
+            StorePanelBounds();
             FlushPendingSave();
             SettingsStore.Save(settings);
-            HideCurtainForms();
+            HideCurtainForms(false);
             CloseReminder();
             if (IsHandleCreated)
             {
@@ -2900,6 +3022,12 @@ namespace ScreenCurtainTool
             if (Program.ShowPanelMessage != 0 && m.Msg == Program.ShowPanelMessage)
             {
                 ShowPanel();
+                return;
+            }
+            // --toggle：外部脚本/快捷方式让已有实例切换幕布铺/撤
+            if (Program.ToggleMessage != 0 && m.Msg == Program.ToggleMessage)
+            {
+                ToggleCurtain();
                 return;
             }
 

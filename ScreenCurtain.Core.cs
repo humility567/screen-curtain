@@ -17,9 +17,9 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("电脑幕布")]
 [assembly: System.Reflection.AssemblyDescription("遮屏幕布 + 整点提醒")]
 [assembly: System.Reflection.AssemblyProduct("电脑幕布")]
-[assembly: System.Reflection.AssemblyVersion("1.12.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.12.1.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.12.1")]
+[assembly: System.Reflection.AssemblyVersion("1.13.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.13.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.13.0")]
 [assembly: System.Reflection.AssemblyCopyright("MIT License")]
 
 namespace ScreenCurtainTool
@@ -478,6 +478,12 @@ namespace ScreenCurtainTool
         public double AreaWidth = 1.0;
         public double AreaHeight = 1.0;
 
+        // 设置面板上次留下的位置与大小；MinValue / 0 = 没存过，下次仍居中打开
+        public int PanelX = int.MinValue;
+        public int PanelY = int.MinValue;
+        public int PanelW = 0;
+        public int PanelH = 0;
+
         public bool ReminderIsInterval
         {
             get
@@ -934,6 +940,20 @@ namespace ScreenCurtainTool
                 case "AreaTop": s.AreaTop = ParseRatio(v, s.AreaTop); break;
                 case "AreaWidth": s.AreaWidth = ParseRatio(v, s.AreaWidth); break;
                 case "AreaHeight": s.AreaHeight = ParseRatio(v, s.AreaHeight); break;
+                case "PanelX": { int px; if (int.TryParse(v, out px)) s.PanelX = px; break; }
+                case "PanelY": { int py; if (int.TryParse(v, out py)) s.PanelY = py; break; }
+                case "PanelW":
+                    {
+                        int pw;
+                        if (int.TryParse(v, out pw)) s.PanelW = pw > 0 ? pw : 0;
+                        break;
+                    }
+                case "PanelH":
+                    {
+                        int ph;
+                        if (int.TryParse(v, out ph)) s.PanelH = ph > 0 ? ph : 0;
+                        break;
+                    }
             }
         }
 
@@ -982,7 +1002,11 @@ namespace ScreenCurtainTool
                     "AreaLeft=" + s.AreaLeft.ToString("0.####"),
                     "AreaTop=" + s.AreaTop.ToString("0.####"),
                     "AreaWidth=" + s.AreaWidth.ToString("0.####"),
-                    "AreaHeight=" + s.AreaHeight.ToString("0.####")
+                    "AreaHeight=" + s.AreaHeight.ToString("0.####"),
+                    "PanelX=" + s.PanelX,
+                    "PanelY=" + s.PanelY,
+                    "PanelW=" + s.PanelW,
+                    "PanelH=" + s.PanelH
                 };
                 // 先写临时文件再整体替换：中途断电/被杀进程时，宁可留着上一份完整配置，
                 // 也不要把 settings.ini 写成半截（否则下次启动会读到一堆默认值）。

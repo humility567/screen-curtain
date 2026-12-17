@@ -20,9 +20,14 @@ namespace ScreenCurtainTool
 
         private static System.Threading.Mutex instanceMutex;
         private static int showPanelMessage;
+        private static int toggleMessage;
+        private static bool pendingToggle;
 
         /// <summary>第二个实例用它广播“把面板叫出来”；0 表示注册失败</summary>
         internal static int ShowPanelMessage { get { return showPanelMessage; } }
+
+        /// <summary>第二个实例用它广播“切换幕布铺/撤”；0 表示注册失败</summary>
+        internal static int ToggleMessage { get { return toggleMessage; } }
 
         [STAThread]
         private static void Main(string[] args)
@@ -54,12 +59,15 @@ namespace ScreenCurtainTool
             string dialogSnapshotPath = null;
             bool selfTestMode = false;
             bool startInTray = false;
+            bool wantToggle = false;
             for (int i = 0; i < args.Length; i++)
             {
                 if (string.Equals(args[i], "--test", StringComparison.OrdinalIgnoreCase)) testMode = true;
                 if (string.Equals(args[i], "--selftest", StringComparison.OrdinalIgnoreCase)) selfTestMode = true;
                 if (string.Equals(args[i], "--startup", StringComparison.OrdinalIgnoreCase)) startInTray = true;
                 if (string.Equals(args[i], "--restarted", StringComparison.OrdinalIgnoreCase)) autoRestarted = true;
+                if (string.Equals(args[i], "--toggle", StringComparison.OrdinalIgnoreCase)) wantToggle = true;
+                // --show：已有实例在跑时把面板叫到前台（与默认第二次双击 exe 行为一致，无需额外分支）
                 if (string.Equals(args[i], "--snapshot-dialog", StringComparison.OrdinalIgnoreCase))
                 {
                     dialogSnapshotMode = true;
@@ -149,6 +157,7 @@ namespace ScreenCurtainTool
             }
 
             // 单实例：双击第二次 exe 时不再起第二个进程（否则两套托盘图标、热键注册失败、两个面板抢同一份配置）
+            pendingToggle = wantToggle;
             if (!EnsureSingleInstance()) return;
 
             try
@@ -444,6 +453,21 @@ namespace ScreenCurtainTool
             check(ps2.PerScreenColors.Count == 0 && ps2.PerScreenTransparency.Count == 0,
                 "预设：应用后清掉分屏单独配色/浓度（否则副屏还是旧的）");
 
+            // 14) 面板位置记忆
+            CurtainSettings pb = new CurtainSettings();
+            SettingsStore.ApplySetting(pb, "PanelX", "120");
+            SettingsStore.ApplySetting(pb, "PanelY", "80");
+            SettingsStore.ApplySetting(pb, "PanelW", "700");
+            SettingsStore.ApplySetting(pb, "PanelH", "900");
+            check(pb.PanelX == 120 && pb.PanelY == 80 && pb.PanelW == 700 && pb.PanelH == 900,
+                "面板位置：PanelX/Y/W/H 读入并保留");
+            SettingsStore.ApplySetting(pb, "PanelW", "-10");
+            check(pb.PanelW == 0, "面板位置：宽度脏值夹回 0（视为未存过）");
+            CurtainSettings pbDef = new CurtainSettings();
+            pbDef.PanelX = 5; pbDef.PanelY = 6; pbDef.PanelW = 700; pbDef.PanelH = 900;
+            SettingsStore.ResetToDefaults(pbDef);
+            check(pbDef.PanelW == 0 && pbDef.PanelX == int.MinValue, "面板位置：恢复出厂清空面板坐标");
+
             sb.AppendLine("------------------------------------------------------------");
             sb.AppendLine(fail == 0 ? "全部通过。" : ("失败 " + fail + " 项。"));
 
@@ -456,18 +480,20 @@ namespace ScreenCurtainTool
         private static bool EnsureSingleInstance()
         {
             showPanelMessage = Native.RegisterWindowMessage("ScreenCurtainTool.ShowPanel");
+            toggleMessage = Native.RegisterWindowMessage("ScreenCurtainTool.ToggleCurtain");
 
             bool createdNew;
             instanceMutex = new System.Threading.Mutex(true, InstanceMutexName, out createdNew);
             if (createdNew) return true;
 
-            // 已有实例在跑：广播一条消息让它把面板叫到前台，自己直接退出
+            // 已有实例在跑：按命令行意图广播「叫面板」或「切换幕布」，自己直接退出
+            int msg = pendingToggle ? toggleMessage : showPanelMessage;
             try
             {
-                if (showPanelMessage != 0)
-                    Native.PostMessage(Native.HWND_BROADCAST, showPanelMessage, IntPtr.Zero, IntPtr.Zero);
+                if (msg != 0)
+                    Native.PostMessage(Native.HWND_BROADCAST, msg, IntPtr.Zero, IntPtr.Zero);
             }
-            catch (Exception ex) { Program.LogOnce("单实例:广播唤面板失败", ex); }
+            catch (Exception ex) { Program.LogOnce("单实例:广播消息失败", ex); }
 
             try { instanceMutex.Dispose(); } catch { }
             instanceMutex = null;
